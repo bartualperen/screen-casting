@@ -21,7 +21,7 @@ apps on the device by the same *D*. Picture and sound stay in sync on separate d
 
 ## Status
 
-**v0.1.0** — first release. Phase 4 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
+**v0.1.1** — first release plus a fix for using several devices at once. Phase 4 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
 device sized to its screen, several devices at once, casting (files and links from Dolphin,
 the tray or the command line), and a remote: what plays on the PC, its controls and the PC's
 volume, plus touch input on the device's monitor. KDE Plasma 6 (Wayland) only.

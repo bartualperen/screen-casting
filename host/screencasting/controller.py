@@ -79,8 +79,23 @@ class Controller:
         except GLib.Error as e:
             log.warning("MPRIS unavailable: %s", e.message)
         GLib.timeout_add(1000, self._remote_tick)
+        GLib.timeout_add_seconds(15, self._verify_tick)
         self.update_service_menu()
         self.changed()
+
+    def verify_outputs_soon(self):
+        """KScreen applies its stored configuration a moment after an output comes or goes."""
+        for delay in (1500, 4000):
+            GLib.timeout_add(delay, lambda: (self.verify_outputs(), False)[1])
+
+    def verify_outputs(self):
+        for s in list(self.sessions.values()):
+            if s.state == "streaming":
+                s.verify_output()
+
+    def _verify_tick(self):
+        self.verify_outputs()
+        return True
 
     def update_service_menu(self):
         try:

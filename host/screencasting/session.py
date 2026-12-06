@@ -47,6 +47,7 @@ class DeviceSession:
         self.has_windows = False      # something is shown on its monitor (else: remote panel)
         self.logical: tuple[float, float] | None = None  # monitor size in logical pixels
         self.origin: tuple[int, int] | None = None  # monitor position in the layout
+        self.desired = None  # (w, h, scale, (x, y)) we asked KScreen for
         self.mouse: TouchMouse | None = None
         self.remote_player = None     # player picked on the device ("cast", "mpris:<name>")
         self.remote_last = None       # last state sent
@@ -102,9 +103,22 @@ class DeviceSession:
         w, h = self.target_size()
         scale = self.target_scale(w)
         log.info("%s: monitor %dx%d at scale %g", self.name, w, h, scale)
-        display.configure(self.output_id, w, h, scale)
+        keep = tuple(self.origin) if self.origin is not None else None
+        _ok, pos = display.configure(self.output_id, w, h, scale, keep)
+        self.desired = (w, h, scale, pos)
         self.logical = (w / scale, h / scale)
-        self.origin = self.output_pos()
+        self.origin = pos
+
+    def verify_output(self):
+        """All our monitors share one output name, and KScreen keeps one configuration per name:
+        when a monitor comes or goes it copies the last one to all of them. Put ours back."""
+        if self.desired is None:
+            return
+        o = self.resolve_output()
+        if o is not None and not display.matches(o, *self.desired):
+            log.info("%s: monitor settings were changed from outside, re-applying", self.name)
+            w, h, scale, pos = self.desired
+            display.configure(o["id"], w, h, scale, pos)
 
     # -- connection -----------------------------------------------------------
     def attach(self, conn):
@@ -177,6 +191,7 @@ class DeviceSession:
             except Exception as e:  # noqa: BLE001 - surface any GStreamer failure
                 return failed(e)
             self.sink.start(self.audio_delay_ms, self.ctl.cfg.audio_target)
+            self.ctl.verify_outputs_soon()
             self.state = STREAMING
             log.info("%s: streaming", self.name)
             self.ctl.changed()
@@ -208,7 +223,9 @@ class DeviceSession:
         self.remote_last = None
         self.mouse = None
         self.origin = None
+        self.desired = None
         self.state = IDLE
+        self.ctl.verify_outputs_soon()  # KScreen may now copy settings onto the others
         self.ctl.changed()
 
     @property
@@ -243,7 +260,8 @@ class DeviceSession:
                     log.debug("%s: monitor is now output %s", self.name, o["id"])
                     self.output_id = o["id"]
                     return o
-        return None
+        # moved by someone else (KScreen restoring a shared layout): trust the id
+        return next((o for o in outs if o["id"] == self.output_id), None)
 
     def output_pos(self) -> tuple[int, int] | None:
         o = self.resolve_output()

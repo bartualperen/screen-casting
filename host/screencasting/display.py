@@ -44,8 +44,10 @@ def _doctor(*args) -> bool:
     return r.returncode == 0
 
 
-def configure(output_id: int, width: int, height: int, scale: float) -> bool:
-    """Gives the output a width x height @60 mode (added if missing) and a scale."""
+def configure(output_id: int, width: int, height: int, scale: float,
+              position: tuple[int, int] | None = None) -> tuple[bool, tuple[int, int]]:
+    """Gives the output a width x height @60 mode (added if missing), a scale and a position
+    (default: right of everything else). Returns (ok, position)."""
     def mode_id():
         for o in outputs():
             if o["id"] == output_id:
@@ -65,9 +67,15 @@ def configure(output_id: int, width: int, height: int, scale: float) -> bool:
         log.warning("could not add a %dx%d mode; keeping the default size", width, height)
     ok = _doctor(*args)
     # KScreen remembers one position for the shared output name, so a second device's monitor
-    # would land on top of the first one: always place it right of everything else.
-    x, y = free_position(outputs(), output_id)
-    return _doctor(f"output.{output_id}.position.{x},{y}") and ok
+    # would land on top of the first one: place new monitors right of everything else.
+    x, y = position if position is not None else free_position(outputs(), output_id)
+    return _doctor(f"output.{output_id}.position.{x},{y}") and ok, (x, y)
+
+
+def matches(o: dict, width: int, height: int, scale: float, position: tuple[int, int]) -> bool:
+    return (o.get("size") == {"width": width, "height": height}
+            and abs(float(o.get("scale") or 1) - scale) < 0.01
+            and (o["pos"]["x"], o["pos"]["y"]) == tuple(position))
 
 
 def free_position(outs: list[dict], output_id: int) -> tuple[int, int]:

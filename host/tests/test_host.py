@@ -78,6 +78,13 @@ class DisplayTest(unittest.TestCase):
         self.assertEqual(display.auto_scale(1920, 1920, 1200, 224), 1.5)   # 10" tablet
         self.assertEqual(display.auto_scale(1920, 0, 0, 0), 1.0)
 
+    def test_matches_detects_copied_settings(self):
+        tablet = {"id": 4, "pos": {"x": 6400, "y": 0}, "size": {"width": 1920, "height": 864}, "scale": 1.75}
+        self.assertFalse(display.matches(tablet, 1336, 800, 1.25, (6400, 0)))  # got the phone's settings
+        ok = dict(tablet, size={"width": 1336, "height": 800}, scale=1.25)
+        self.assertTrue(display.matches(ok, 1336, 800, 1.25, (6400, 0)))
+        self.assertFalse(display.matches(ok, 1336, 800, 1.25, (7000, 0)))
+
     def test_new_monitor_goes_right_of_everything(self):
         outs = [
             {"id": 1, "enabled": True, "pos": {"x": 0, "y": 0}, "size": {"width": 2560, "height": 1440}, "scale": 1},
