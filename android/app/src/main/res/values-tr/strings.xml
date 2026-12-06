@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="waiting_usb">Bilgisayar bekleniyor…\nUSB ile bağla ya da bilgisayarda Screen Casting\'i başlat.</string>
+    <string name="waiting_wifi">%1$s adresindeki bilgisayar bekleniyor…</string>
+    <string name="starting">Başlatılıyor…</string>
+    <string name="update_app">Bilgisayardaki sürüm için bu uygulamanın güncellenmesi gerekiyor.</string>
+</resources>

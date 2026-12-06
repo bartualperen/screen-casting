@@ -1,0 +1,81 @@
+"""Entry point: `python3 -m screencasting` (tray) or `--no-tray` (console)."""
+import argparse
+import logging
+import signal
+import sys
+import threading
+
+import gi
+
+gi.require_version("Gst", "1.0")
+gi.require_version("Gio", "2.0")
+from gi.repository import GLib, Gst  # noqa: E402
+
+from .config import Config  # noqa: E402
+from .controller import Controller  # noqa: E402
+
+HELP = "commands: d <ms> video delay | a <ms> audio offset | b <kbps> bitrate | s sync test | w send window | q quit"
+
+
+def _console(ctl: Controller, loop: GLib.MainLoop):
+    print(HELP, flush=True)
+    for line in sys.stdin:
+        p = line.split()
+        if not p:
+            continue
+
+        def do(fn, *a):
+            GLib.idle_add(lambda: (fn(*a), False)[1])
+        try:
+            match p[0]:
+                case "d": do(ctl.set_video_delay, int(p[1]))
+                case "a": do(ctl.set_audio_offset, int(p[1]))
+                case "b": do(ctl.set_bitrate, int(p[1]))
+                case "s": do(ctl.stop_sync_test if ctl.sync_test_running else ctl.start_sync_test)
+                case "w": do(ctl.send_active_window)
+                case "q": do(loop.quit)
+                case _: print(HELP, flush=True)
+        except (IndexError, ValueError):
+            print(HELP, flush=True)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="screen-casting",
+                                 description="Use an Android phone/tablet as a second screen; audio stays on this PC.")
+    ap.add_argument("--no-tray", action="store_true", help="run without the tray icon (console commands)")
+    ap.add_argument("--sysmem", action="store_true", help="copy frames through system memory (if DMA-BUF fails)")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
+    Gst.init(None)
+    ctl = Controller(Config.load(), sysmem=args.sysmem)
+
+    if not args.no_tray:
+        from .tray import run
+        return run(ctl)
+
+    loop = GLib.MainLoop()
+    for sig in (signal.SIGINT, signal.SIGTERM):  # handled at the next Python tick (status timer)
+        signal.signal(sig, lambda *_: GLib.idle_add(loop.quit))
+
+    def status():
+        s = ctl.stats
+        if s:
+            logging.info("%s | %s/%s fps | enc %.1f | net %.1f | dec %.1f | screen %.1f ms (p95 %.1f, target %d) | late %s",
+                         ctl.status_text(), s.get("fps"), s.get("src_fps"), s.get("enc", 0), s.get("net", 0), s.get("dec", 0),
+                         s.get("e2e", 0), s.get("e2e95", 0), ctl.cfg.video_delay_ms, s.get("late"))
+        return True
+    GLib.timeout_add_seconds(2, status)
+    ctl.start()
+    threading.Thread(target=_console, args=(ctl, loop), daemon=True).start()
+    try:
+        loop.run()
+    finally:
+        ctl.shutdown()
+        ctl.save()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

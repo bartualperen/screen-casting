@@ -1,0 +1,61 @@
+"""Tiny translation table. English strings are the keys."""
+import locale
+import os
+
+_TR = {
+    "Screen Casting": "Screen Casting",
+    "Waiting for a device": "Cihaz bekleniyor",
+    "Starting virtual monitor…": "Sanal monitör açılıyor…",
+    "Connected: {name}": "Bağlı: {name}",
+    "{fps} fps · {e2e:.0f} ms on screen": "{fps} fps · ekranda {e2e:.0f} ms",
+    "Send active window to device": "Etkin pencereyi cihaza gönder",
+    "Sync test": "Senkron testi",
+    "Start virtual monitor": "Sanal monitörü başlat",
+    "Settings…": "Ayarlar…",
+    "Quit": "Çıkış",
+    "Settings": "Ayarlar",
+    "Video delay": "Görüntü gecikmesi",
+    "Audio offset": "Ses ince ayarı",
+    "Bitrate": "Bit hızı",
+    "Audio output": "Ses çıkışı",
+    "Default output": "Varsayılan çıkış",
+    "Route audio of apps on the device automatically": "Cihazdaki uygulamaların sesini otomatik yönlendir",
+    "Open the app when a device is plugged in (USB)": "Cihaz takılınca uygulamayı aç (USB)",
+    "Start when I log in": "Oturum açılınca başlat",
+    "Close": "Kapat",
+    "Every frame appears on the device this long after it was captured. "
+    "Audio is delayed by the same amount so they stay in sync.":
+        "Her kare yakalandıktan bu kadar sonra cihazda görünür. "
+        "Ses de aynı miktarda geciktirilir, böylece senkron kalır.",
+    "Positive if sound comes before the picture, negative if after.":
+        "Ses görüntüden önce geliyorsa artır, sonra geliyorsa azalt.",
+    "Shortcut: {key} sends the active window to the device and back. "
+    "Change it in System Settings → Shortcuts → KWin.":
+        "Kısayol: {key} etkin pencereyi cihaza gönderir ve geri alır. "
+        "Sistem Ayarları → Kısayollar → KWin'den değiştirilebilir.",
+    "Not connected": "Bağlı değil",
+    "network {net:.1f} · decode {dec:.1f} · on screen {e2e:.1f} ms (p95 {e2e95:.1f}) · late {late}":
+        "ağ {net:.1f} · çözme {dec:.1f} · ekranda {e2e:.1f} ms (p95 {e2e95:.1f}) · geç {late}",
+    "Virtual monitor could not be started: {err}": "Sanal monitör açılamadı: {err}",
+    "The Android app is not installed on {name}.": "{name} cihazında Android uygulaması kurulu değil.",
+    "Screen Casting (delayed)": "Screen Casting (gecikmeli)",
+}
+
+
+def _lang() -> str:
+    for var in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+        v = os.environ.get(var)
+        if v:
+            return v.split(":")[0][:2].lower()
+    try:
+        return (locale.getlocale()[0] or "en")[:2].lower()
+    except ValueError:
+        return "en"
+
+
+LANG = _lang()
+
+
+def _(text: str, **kw) -> str:
+    s = _TR.get(text, text) if LANG == "tr" else text
+    return s.format(**kw) if kw else s
