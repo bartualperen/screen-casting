@@ -1,64 +1,64 @@
 # Screen Casting
 
-Use a spare Android phone or tablet as a **second screen for your Linux PC, with the sound
-staying on the PC**. Drop a video player on the device and keep listening on your speakers,
-in sync.
-
-```
-[PC: KDE Plasma, Wayland]                                     [Android device]
- virtual monitor (xdg-desktop-portal) → GPU H.264 (VAAPI) ──USB / Wi-Fi──→ hardware decoder → screen
- app audio → "Screen Casting (delayed)" output → your speakers
-```
+Turn a spare Android phone or tablet into a **media dashboard for your Linux PC**: what's playing
+on the PC with its cover and controls, the PC's volume, the PC's notifications, the device's own
+battery, and a big neon clock. The colours follow the cover art of whatever is playing.
 
 <p align="center">
-  <img src="docs/tablet-cast.jpg" width="49%" alt="A file cast to a tablet">
-  <img src="docs/tablet-remote.jpg" width="49%" alt="The remote page">
+  <img src="docs/dashboard-tablet.jpg" width="49%" alt="The dashboard on a tablet, in the colours of a green cover">
+  <img src="docs/dashboard-phone.jpg" width="49%" alt="The dashboard on a phone, in the colours of a violet cover">
 </p>
 
-**Key idea: fixed latency, not minimal latency.** The device shows every frame exactly *D* ms
-after the PC captured it (clocks are synced over the link), and the PC delays the audio of
-apps on the device by the same *D*. Picture and sound stay in sync on separate devices.
+```
+[PC: KDE Plasma]                                            [Android device]
+ MPRIS players, volume (wpctl)  ┐                     ┌→ now playing, controls, volume
+ notifications (D-Bus monitor)  ┴──USB / Wi-Fi (TLS)──┴→ notifications: look, clear
+                                ←── buttons, "clear" ──── battery level
+```
 
 ## Status
 
-**v0.1.2**. Phase 4 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
-device sized to its screen, several devices at once, casting (files and links from Dolphin,
-the tray or the command line), and a remote: what plays on the PC, its controls and the PC's
-volume, plus touch input on the device's monitor. KDE Plasma 6 (Wayland) only.
+**v0.2.0**: the media dashboard. Versions up to 0.1.2 also mirrored a virtual monitor to the
+device (and cast files to it); that part is gone, and only the media side is left.
+Works over USB and Wi-Fi (encrypted, paired, found automatically), with several devices at once.
+Made for KDE Plasma 6; the media part works with any desktop that has MPRIS players and PipeWire.
 
-Tested with a Redmi Note 11 (Android 13) and a Galaxy Tab A7 Lite (Android 14).
+Earlier versions were tested with a Redmi Note 11 (Android 13) and a Galaxy Tab A7 Lite (Android 14);
+0.2 so far on the Android emulator, at phone and tablet sizes.
 
-Measured on a Redmi Note 11 (1080p60, 12 Mbps):
+## The dashboard
 
-| | |
-|---|---|
-| Frame rate | 58–60 fps |
-| Capture → encoded | ~7 ms |
-| Capture → arrives on device | ~9 ms |
-| Hardware decode | ~14 ms |
-| Capture → on screen (as fast as possible) | ~40 ms avg, 45–50 ms p95 |
-| Fixed mode, D = 80 ms | 77–88 ms, ±2–5 ms jitter, ~0 late frames |
-| A/V sync | video 80 ms + audio 80 ms: flash and beep confirmed together by ear |
-| Wi-Fi 5 GHz, TLS: network | 10–30 ms (USB: ~2 ms) |
-| Wi-Fi, fixed mode D = 130 ms | 132–146 ms, p95 ≤ 175 ms, ~0 late frames |
+- **Now playing**: any MPRIS player on the PC (browsers, Spotify, music players, mpv…) with its
+  cover (the app's icon when there is none), play/pause, previous/next, 10-second skips, seeking.
+  Tap the player name to switch players.
+- **Volume** of the PC's default output, and mute.
+- **Notifications**: the bell at the top left shows how many there are and the newest one; a new
+  one pops up for a few seconds. Tap the bell for the list. Clear one with ✕ or by swiping it
+  sideways, or all of them with *Clear all*: they are closed on the PC too. Notifications you close
+  on the PC disappear from the device. Popups that merely time out on the PC stay listed: they are
+  still unread in Plasma's history.
+- **Battery** of the device, as a small battery with the percentage inside (a bolt while it is
+  plugged in): the app runs full screen, so the status bar is hidden. The PC's tray shows it too.
+- **Clock**: big digits that glow like neon tubes, seconds, a line that fills up over the minute,
+  and the date.
+- **Theme**: the two neon colours and the background are taken from the cover (or the player's
+  icon) and fade over when the track changes; the blurred cover lies behind everything. Nothing
+  playing: cyan and magenta.
+- The screen stays on while connected and everything shifts a little every minute (OLED burn-in).
 
 ## Requirements
 
 **PC**
-- KDE Plasma 6 on Wayland (uses the ScreenCast portal's *virtual monitor* and a KWin script)
-- PipeWire, WirePlumber, a VAAPI-capable GPU (AMD/Intel; `vainfo` should list H.264 encode)
-- Python 3.10+, PyGObject, GStreamer 1.24+ (`pipewiresrc`, `vapostproc`, `vah264enc`), PyQt6
-- `openssl` (TLS identity), `avahi-daemon` for Wi-Fi discovery (optional)
-- `adb` for USB plug-and-play (optional), `ffmpeg`/`ffplay` for the sync test (optional)
-- `mpv` for casting; links (YouTube etc.) need a **recent** `yt-dlp` — distribution packages
-  are often too old for YouTube (`pipx install yt-dlp` keeps it current)
+- Python 3.10+, PyGObject (GLib/Gio, GdkPixbuf), PyQt6 (tray icon), `openssl` (TLS identity)
+- PipeWire with WirePlumber (`wpctl`, for the volume)
+- KDE Plasma recommended (notifications are read from the session bus, as Plasma shows them)
+- `adb` for USB plug-and-play (optional), `avahi-daemon` for Wi-Fi discovery (optional)
 
 ```bash
-sudo apt install python3-gi gir1.2-gstreamer-1.0 python3-pyqt6 gstreamer1.0-pipewire \
-  gstreamer1.0-plugins-bad gstreamer1.0-plugins-good pipewire-bin pulseaudio-utils adb ffmpeg mpv
+sudo apt install python3-gi gir1.2-gdkpixbuf-2.0 python3-pyqt6 wireplumber openssl adb avahi-daemon
 ```
 
-**Device**: Android 6.0+ with a hardware H.264 decoder.
+**Device**: Android 6.0+.
 
 ## Install
 
@@ -72,6 +72,9 @@ From the [releases](https://github.com/bartualperen/screen-casting/releases):
   `adb install screen-casting-<version>.apk` (on Xiaomi/HyperOS enable *Developer options →
   Install via USB* first), or copy it over and open it.
 
+Update both sides together: the 0.2 app and the 0.2 PC app only talk to each other (each says so
+on the device's screen otherwise).
+
 From source:
 
 ```bash
@@ -84,106 +87,59 @@ packaging/build-release.sh                      # everything for a release into 
 ## Use
 
 1. Start **Screen Casting** (tray icon) and plug the device in with USB debugging enabled.
-   The app opens on the device by itself and KDE asks once to allow the virtual monitor.
-2. A new monitor appears in KDE. Press **Meta+Shift+C** to send the active window to the
-   device (full screen) and again to bring it back — or just drag windows onto that monitor.
-3. Audio of apps whose windows are on the device moves to *Screen Casting (delayed)* automatically
-   and goes back when the window leaves.
-4. Unplug the device: after 15 s the virtual monitor goes away and windows return.
-
-**Wi-Fi**: a device that was connected over USB once is already paired and connects over
-Wi-Fi by itself (it finds the computer with mDNS). Otherwise tap *Pair with …* on the device;
-both screens show a 6-digit code — allow on the PC if they match. With several devices, each
-gets its own monitor and delayed output, and the shortcut cycles PC → device 1 → device 2 → PC.
-
-**Cast** a file or a link instead of moving a window: right-click media in Dolphin →
-*Cast to device*, or *Cast link from clipboard* / *Cast file…* in the tray, or
-
-```bash
-screen-casting cast movie.mkv                      # the device you cast to last / the newest one
-screen-casting cast --device tab "https://youtu.be/…"
-screen-casting cast --append next.mkv              # queue
-screen-casting pause | stop | next | prev | seek -10 | status
-```
-
-It plays in mpv, full screen on that device, with its sound on the device's delayed output.
-Links are limited to the device's screen height (e.g. 800p on an 800-pixel tablet).
-
-**Remote**: the device has two pages — swipe left/right to switch (with touch input on, start
-the swipe at the left or right edge of the picture). The remote page shows the time and date
-and what plays on the PC (any MPRIS player — browsers, music players — and casts) with its
-cover (the app's icon when there is none, a frame of the video for casts), play/pause,
-previous/next, 10-second skips, seeking, the PC's volume and mute; tap the player name to
-switch players. The device opens the remote page when nothing is on its monitor and the
-picture when a window arrives; on the picture, **⋯** (top right) shows the controls as a bar.
-
-**Touch**: with `touch_input` on (default), one finger works as a mouse on that monitor (tap =
-click, drag = drag) and two fingers scroll. KDE asks once to allow remote control.
-
-**Calibrate once**: *Settings → Sync test* shows a flash with a beep on the device. If the beep
-comes first, raise *Audio offset*; if it comes late, lower it. Changes apply live.
+   The app opens on the device by itself.
+2. **Wi-Fi**: a device that was connected over USB once is already paired and connects over Wi-Fi
+   by itself (it finds the computer with mDNS). Otherwise tap *Pair with …* on the device; both
+   screens show a 6-digit code — allow on the PC if they match.
+3. Put the device on a stand. Long-press the connection box (while it waits for the computer) to
+   type the computer's address when mDNS doesn't work on the network.
 
 Without mDNS, start the app with an address:
 `adb shell am start -n dev.screencasting.client/.MainActivity --es host <PC IP>`.
 
-Console mode for debugging: `screen-casting --no-tray -v` (commands: `d <ms>`, `a <ms>`, `b <kbps>`, `s`, `w`, `q`).
+Console mode for debugging: `screen-casting --no-tray -v` (commands: `s` status, `c` clear
+notifications, `y`/`n` answer a pairing request, `q` quit).
 
 ## Troubleshooting
 
 | Problem | Try |
 |---|---|
 | The device stays on "Waiting for the computer" over USB | USB debugging on and the computer allowed; `adb devices` must list it as `device`. A flaky cable or front-panel port shows up as `error -71` in `journalctl -k`. |
-| Not found on Wi-Fi | Same network; `avahi-daemon` running; port 27184/TCP open in the firewall. Long-press the waiting screen to type the computer's address. |
-| KDE asks for permission every time | Normal the first time per device; after that the permission is remembered. *System Settings → Privacy* can revoke it. |
-| Low frame rate | Compare device fps with *source* fps in `screen-casting --no-tray -v`: if the source is low, KWin draws the virtual monitor less often — usually when the PC is under heavy load. |
-| Sound before/after the picture | *Settings → Sync test*, then move *Audio offset*. Over Wi-Fi the *Video delay (Wi-Fi)* may need more headroom. |
-| YouTube links don't play | Update yt-dlp (`pipx install yt-dlp`); distribution packages are often too old. Details in `~/.cache/screen-casting/mpv-*.log`. |
+| Not found on Wi-Fi | Same network; `avahi-daemon` running; port 27184/TCP open in the firewall. Long-press the connection box to type the computer's address. |
+| "Update Screen Casting on the computer too" | The PC still runs 0.1.x (screen mirroring). Install 0.2 on the PC. |
+| No notifications | *Settings → Show this computer's notifications on the devices*. The app reads them from the session bus as a monitor (like `dbus-monitor`); `screen-casting --no-tray -v` logs "watching notifications". |
+| No cover | Some players send no cover art; then the player's icon is shown. |
 | The app stops on the device when the screen turns off (Xiaomi, Samsung…) | Disable battery optimization for Screen Casting and allow autostart in the phone's settings. |
 | Something else | `~/.cache/screen-casting/host.log` and `screen-casting --no-tray -v`. |
 
 ## Settings
 
-`~/.config/screen-casting/config.json` (also in the settings window). Delays, bitrate, size
-and scale can be overridden per device (`devices.json`, or pick the device in the settings window).
+`~/.config/screen-casting/config.json` (also in the settings window).
 
 | key | default | |
 |---|---|---|
-| `video_delay_ms` | 80 | fixed picture latency *D* over USB |
-| `wifi_video_delay_ms` | 130 | *D* over Wi-Fi |
-| `audio_offset_ms` | 0 | audio delay = *D* + offset |
-| `bitrate_kbps` | 12000 | |
-| `audio_target` | `""` | sink for delayed audio (`""` = default output) |
-| `auto_route_audio` | true | move audio of apps on the device to the delayed output |
+| `notifications` | true | show the PC's notifications on the devices (and let them clear them) |
 | `launch_on_plug` | true | open the app over adb when a device is plugged in |
-| `keep_monitor_s` | 15 | keep the virtual monitor after the device disconnects |
-| `resolution` | `auto` | monitor size; `auto` = the device's aspect ratio, as large as its decoder plays at 60 fps (≤ 1920×1200) |
-| `scale` | 0 | KDE scale of the monitor; 0 = auto (readable at handheld distance) |
 | `wifi_enabled` | true | accept paired devices over Wi-Fi (port 27184, TLS) and announce with mDNS |
-| `shortcut` | `Meta+Shift+C` | default for the KWin shortcut (rebind in System Settings) |
-| `touch_input` | true | touches on the device control the pointer on its monitor |
+| `port` / `wifi_port` | 27183 / 27184 | USB (localhost, through `adb reverse`) and Wi-Fi ports |
 
 ## How it works
 
-- **host/** (Python): `session.py` runs one device (monitor, encoder, delayed output), `controller.py`
-  the set of devices and pairing; `portal.py` asks xdg-desktop-portal for a virtual monitor and
-  `display.py` resizes/scales it with `kscreen-doctor`; `encoder.py`
-  streams it with GStreamer (`pipewiresrc → vapostproc → vah264enc`, CBR, no B-frames);
-  `server.py` (asyncio) sends access units with their capture timestamps — plain TCP on
-  localhost:27183 for USB, TLS on :27184 for Wi-Fi — and answers clock-sync pings;
-  `security.py` keeps the TLS identity and paired devices, `mdns.py` announces the service;
-  `remote.py` follows MPRIS players and the default output's volume (`wpctl`) and scales album
-  art; `touchmouse.py` turns touches into pointer events through the RemoteDesktop portal;
-  `cast.py` runs one mpv per device (JSON IPC), `service.py` is the app's D-Bus API used by
-  the KWin script and by `cli.py` (`screen-casting cast …`, Dolphin's service menu); `audio.py` runs a PipeWire filter-chain `delay` (changed live with
-  `pw-cli set-param`) and routes streams by `target.object` metadata; `kwin_helper.js` reports
-  which windows are on the device and provides the shortcut; `adb.py` does `adb reverse` and
-  starts the app when a device is plugged in.
-- **android/** (Kotlin, no dependencies): `Link.kt` (TCP/TLS with certificate pinning,
-  NTP-style clock sync), `Discovery.kt` (mDNS), `Hosts.kt` (paired computers),
-  `RemotePanel.kt` (now playing, controls, volume),
-  `VideoPlayer.kt` (MediaCodec; compressed frames wait in a jitter buffer and decoded frames are
-  scheduled with `releaseOutputBuffer(index, timestamp)`), `MainActivity.kt` (full screen,
-  OLED-friendly idle screen, picks a 60 Hz display mode).
+- **host/** (Python): `controller.py` ties the devices together and pairs them; `server.py`
+  (asyncio) talks to them — plain TCP on localhost:27183 for USB, TLS on :27184 for Wi-Fi — and
+  drops a device that stops sending its keepalive; `security.py` keeps the TLS identity and paired
+  devices, `mdns.py` announces the service; `remote.py` follows MPRIS players and the default
+  output's volume (`wpctl`) and scales album art; `notifications.py` becomes a monitor on the
+  session bus to see `Notify` calls, the server's replies (the ids) and `NotificationClosed`, and
+  calls `CloseNotification` when a device clears one; `icons.py` finds icons in the icon theme and
+  turns them into small PNGs; `adb.py` does `adb reverse` and starts the app when a device is
+  plugged in; `tray.py` is the tray icon and settings window.
+- **android/** (Kotlin, no dependencies): `Link.kt` (TCP/TLS with certificate pinning, keepalive),
+  `Discovery.kt` (mDNS), `Hosts.kt` (paired computers), `Dashboard.kt` (the screen),
+  `NowPlaying.kt` (cover, controls, volume), `NotificationViews.kt` (bell, popup, list with swipe to
+  clear), `NeonViews.kt` (clock, battery, glowing frames, blurred backdrop), `Theme.kt` (colours from
+  the cover: the strongest saturated hues, made bright enough to glow on a dark background),
+  `MainActivity.kt` (connecting, pairing, battery).
 
 Protocol: `[type u8][length u32][payload]`, see `host/screencasting/protocol.py`.
 
@@ -195,50 +151,39 @@ Protocol: `[type u8][length u32][payload]`, see `host/screencasting/protocol.py`
   the PC; both sides show a code derived from the certificate the device actually received, so a
   man in the middle shows a different code. After pairing the device pins the certificate and
   authenticates with a token (the PC stores only its SHA-256).
-- *Forget device* in the settings removes a pairing.
+- Notifications go only to paired devices; turn them off in the settings if a device is somewhere
+  others can read it. *Forget device* in the settings removes a pairing.
 
 ## Known limitations
 
-- KDE Plasma only (KWin script + KDE's virtual monitor and custom modes).
-- Touch is emulated as a mouse: KDE's RemoteDesktop portal ignores the stream for touch events
-  (they land at workspace coordinates) but maps absolute pointer motion to the stream's monitor.
-  A click is only sent after KWin reports the cursor exactly where it was moved on the device's
-  monitor; otherwise touch input switches itself off.
-- With two devices at once, touch input on the second one can miss its monitor: KDE's portal
-  maps the pointer to where the monitor was created, before Screen Casting moves it next to the
-  first one. The interlock then turns touch off for that device (no clicks), but the pointer may
-  already have moved — onto a screen corner it can open KDE's Overview.
-- KWin draws virtual monitors less often when the system is heavily loaded (seen: 60 → 30/15 fps
-  with swap pressure); the stats show the source fps next to the device fps.
-- Audio routing follows window PIDs: an app with windows both on the PC and on the device
-  (e.g. one browser, two windows) has all its audio delayed. Flatpak apps may not match.
-- WirePlumber may remember the delayed output for an app; it falls back to the default output
-  when Screen Casting isn't running.
+- Notifications are seen from the moment Screen Casting runs; older ones in Plasma's history are not
+  listed. Clearing Plasma's history on the PC doesn't clear the device (use *Clear all* there).
+- Notification actions (reply, buttons) are not offered on the device.
+- Android 16 ignores the landscape request on large screens: tablets show the portrait layout
+  when held upright.
 
 ## Roadmap
 
-- ~~Phase 2~~: Wi-Fi (TLS, pairing, mDNS), per-device monitor size/scale, multiple devices.
-- ~~Phase 3~~: casting — files and links (mpv + yt-dlp), Dolphin menu, tray and CLI controls.
-- ~~Phase 4~~: remote — now playing (MPRIS + casts), controls, PC volume; touch as mouse.
+- ~~Phase 2~~: Wi-Fi (TLS, pairing, mDNS), multiple devices.
+- ~~Phase 4~~: remote — now playing (MPRIS), controls, PC volume.
 - ~~Phase 5~~: polish, .deb package, signed release APK, CI.
-- Ideas: adapt the bitrate to Wi-Fi conditions, HEVC, GNOME support, real touch events once
-  KDE's portal maps them to the stream.
+- ~~0.2~~: media dashboard only — notifications, battery, cover-coloured neon theme.
+- Ideas: notification actions, weather, a dimmer night mode.
 
 ## Türkçe özet
 
-Eski bir Android telefon/tableti, sesi bilgisayarda bırakarak ikinci ekran olarak kullanmanı
-sağlar. Cihaz her kareyi yakalandıktan tam *D* ms sonra gösterir, bilgisayar da o pencerelerin
-sesini aynı *D* kadar geciktirir; görüntü ve ses senkron kalır. Kurulum: `./install.sh --autostart`,
-Android uygulaması için `android/` klasöründe `./gradlew assembleDebug`. Kısayol: **Meta+Shift+C**
-etkin pencereyi cihaza gönderir/geri alır. Senkron ayarı: *Ayarlar → Senkron testi*. Wi-Fi: bir kez
-USB ile bağlanan cihaz sonra Wi-Fi'dan kendiliğinden bağlanır; yeni cihazda iki ekrandaki 6 haneli
-kodu karşılaştırıp bilgisayarda onaylarsın. Birden fazla cihaz desteklenir. Yayın: Dolphin'de
-sağ tık → *Cihaza yayınla*, tepsiden *Panodaki bağlantıyı yayınla* ya da
-`screen-casting cast dosya.mkv`; oynatma cihazda tam ekran, ses bilgisayarda senkron. Kumanda:
-sağa/sola kaydırarak kumanda sayfası ile masaüstü arasında geçilir (dokunma açıkken kaydırmayı
-kenardan başlat). Kumanda sayfasında saat, tarih, kapak, oynat/duraklat, 10 sn ileri/geri,
-sarma ve ses seviyesi var; sağ üstteki **⋯** aynı kontrolleri görüntünün üstünde açar. Dokunma: tek parmak
-fare gibi (dokun = tıkla, sürükle), iki parmak kaydırır.
+Eski bir Android telefon/tableti bilgisayarın **medya paneline** çevirir: bilgisayarda çalan
+(tüm MPRIS oynatıcıları: tarayıcı, Spotify, müzik çalarlar) kapağıyla birlikte, oynat/duraklat,
+önceki/sonraki, 10 sn ileri/geri, sarma ve bilgisayarın ses seviyesi. Sol üstteki zil bilgisayara
+gelen bildirimlerin sayısını ve en yenisini gösterir; yeni bildirim birkaç saniye açılır. Zile
+dokununca liste açılır: ✕ ya da yana kaydırarak tek tek, *Tümünü temizle* ile hepsini temizlersin —
+bilgisayarda da kapanırlar. Sağ üstte cihazın şarjı, yüzdesi pil simgesinin içinde (şarjdayken
+şimşek). Ortada neon tüp gibi parlayan büyük saat, saniyeler ve dakika boyunca dolan çizgi. Renkler
+çalan şarkının kapağından alınır ve şarkı değişince yumuşakça geçer. 0.1.x sürümlerindeki ekran
+yansıtma (sanal monitör, dosya yayınlama) kaldırıldı; iki tarafı birlikte güncelle. Kurulum:
+`./install.sh --autostart`, Android uygulaması için `android/` klasöründe `./gradlew assembleDebug`.
+Wi-Fi: bir kez USB ile bağlanan cihaz sonra Wi-Fi'dan kendiliğinden bağlanır; yeni cihazda iki
+ekrandaki 6 haneli kodu karşılaştırıp bilgisayarda onaylarsın.
 
 ## License
 

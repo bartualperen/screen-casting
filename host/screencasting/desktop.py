@@ -1,10 +1,15 @@
-"""Desktop integration: launcher command and the login autostart entry."""
+"""Desktop integration: launcher command, the login autostart entry and cleaning up after older versions."""
+import logging
 import os
 import shutil
 import sys
 from pathlib import Path
 
+log = logging.getLogger(__name__)
+
 APP_ID = "screen-casting"
+COMMENT = "A phone or tablet as this computer's media dashboard: now playing, notifications, clock"
+COMMENT_TR = "Telefon veya tablet bu bilgisayarın medya paneli olur: çalan medya, bildirimler, saat"
 
 
 def _config_home() -> Path:
@@ -32,12 +37,12 @@ def desktop_entry(autostart: bool = False) -> str:
         "[Desktop Entry]",
         "Type=Application",
         "Name=Screen Casting",
-        "Comment=Use a phone or tablet as a second screen; sound stays on this computer",
-        "Comment[tr]=Telefonu veya tableti ikinci ekran olarak kullan; ses bilgisayarda kalır",
+        f"Comment={COMMENT}",
+        f"Comment[tr]={COMMENT_TR}",
         f"Exec={launch_command()}",
         f"Icon={icon_path()}",
-        "Categories=AudioVideo;Video;",
-        "Keywords=cast;second screen;tablet;phone;android;",
+        "Categories=AudioVideo;Audio;",
+        "Keywords=remote;media;now playing;notifications;dashboard;tablet;phone;android;",
         "StartupNotify=false",
     ]
     if autostart:
@@ -63,29 +68,18 @@ def service_menu_file() -> Path:
     return data / "kio" / "servicemenus" / f"{APP_ID}.desktop"
 
 
-def write_service_menu(devices: list[tuple[str, str]]) -> None:
-    """Dolphin's right-click "Cast to device" submenu: one entry per paired device."""
-    exe = launch_command()
-    actions = ["castAny"] + [f"cast{i}" for i in range(len(devices))]
-    lines = [
-        "[Desktop Entry]",
-        "Type=Service",
-        "MimeType=video/*;audio/*;image/*;",
-        f"Actions={';'.join(actions)};",
-        "X-KDE-Submenu=Cast to device",
-        "X-KDE-Submenu[tr]=Cihaza yayınla",
-        f"Icon={icon_path()}",
-        "",
-        "[Desktop Action castAny]",
-        "Name=Connected device",
-        "Name[tr]=Bağlı cihaz",
-        f"Icon={icon_path()}",
-        f"Exec={exe} cast %F",
-    ]
-    for i, (device_id, name) in enumerate(devices):
-        lines += ["", f"[Desktop Action cast{i}]", f"Name={name}", f"Icon={icon_path()}",
-                  f"Exec={exe} cast --device {device_id} %F"]
-    f = service_menu_file()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text("\n".join(lines) + "\n")
-    f.chmod(0o755)  # KIO only loads executable service menus from the home directory
+def remove_screen_mirroring_leftovers() -> None:
+    """Versions before 0.2 mirrored a virtual monitor: they left Dolphin's "Cast to device" menu
+    and a KWin shortcut behind. Both would now point at nothing."""
+    try:
+        service_menu_file().unlink(missing_ok=True)
+    except OSError as e:
+        log.debug("service menu: %s", e)
+    try:
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        bus.call_sync("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel", "unregister",
+                      GLib.Variant("(ss)", ("kwin", "ScreenCastingToggle")), None,
+                      Gio.DBusCallFlags.NO_AUTO_START, 2000, None)
+    except Exception as e:  # noqa: BLE001 - not on KDE, or already gone
+        log.debug("old KWin shortcut: %s", e)

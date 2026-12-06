@@ -17,7 +17,10 @@ from . import protocol as P
 
 log = logging.getLogger(__name__)
 
-MAX_BUFFER = 1_500_000  # bytes queued for one device (~1 s at 12 Mbps) before frames are dropped
+# devices ping every 2 s: a connection that stays silent this long is gone (Wi-Fi dropped,
+# phone asleep) even if TCP hasn't noticed yet
+IDLE_TIMEOUT_S = 20
+MAX_BUFFER = 4 << 20  # bytes queued for one device before it counts as stuck
 
 
 class Conn:
@@ -28,10 +31,7 @@ class Conn:
         self.addr = writer.get_extra_info("peername") or ("?", 0)
         self.info: dict = {}
         self.alive = True
-        self.ready = False      # HELLO sent, video may flow
-        self.need_key = True
-        self.request_keyframe = lambda: None
-        self.dropped = 0
+        self.ready = False      # HELLO sent: remote state and notifications may flow
         self.sent_art: set[str] = set()
 
     @property
@@ -54,41 +54,23 @@ class Conn:
     def send_raw(self, raw: bytes):
         self.server.call(self._write, raw)
 
-    def hello(self, w, h, fps, delay_ms, touch=False):
-        def do():
-            self.ready = True
-            self.need_key = True
-            self._write(P.message(P.T_HELLO, json.dumps(
-                {"v": P.VERSION, "w": w, "h": h, "fps": fps, "delay_ms": delay_ms, "touch": touch}).encode()))
-            self.request_keyframe()
-        self.server.call(do)
-
-    def push_video(self, data: bytes, capture_ns: int, key: bool):
-        """Called from an encoder streaming thread."""
-        if self.alive and self.ready:
-            self.server.call(self._push_video, data, capture_ns, key)
+    def hello(self):
+        """Ready right away: whatever is sent after this is queued behind the HELLO."""
+        self.ready = True
+        self.send_raw(P.message(P.T_HELLO, json.dumps({"v": P.VERSION, "name": socket.gethostname()}).encode()))
 
     def close(self):
         self.server.call(self._close)
 
     # -- loop thread ----------------------------------------------------------
     def _write(self, raw: bytes):
-        if self.alive and not self.writer.is_closing():
-            self.writer.write(raw)
-
-    def _push_video(self, data, capture_ns, key):
-        if not self.ready or (self.need_key and not key):
+        if not self.alive or self.writer.is_closing():
             return
         if self.writer.transport.get_write_buffer_size() > MAX_BUFFER:
-            # the link can't keep up: drop until the backlog drains, then restart from a keyframe
-            self.dropped += 1
-            if not self.need_key:
-                log.warning("%s: link too slow, dropping frames", self.name)
-                self.need_key = True
-                self.request_keyframe()
+            log.warning("%s: not reading, closing the connection", self.name)
+            self._close()
             return
-        self.need_key = False
-        self._write(P.video(key, capture_ns, data))
+        self.writer.write(raw)
 
     def _close(self):
         self.alive = False
@@ -97,14 +79,12 @@ class Conn:
 
 class Server:
     """Callbacks (on a server thread; the controller marshals them to the main loop):
-    on_info(conn, info), on_stats(conn, stats), on_disconnect(conn),
-    on_control(conn, dict), on_touch(conn, (action, slot, x, y))."""
+    on_info(conn, info), on_stats(conn, stats), on_disconnect(conn), on_control(conn, dict)."""
 
-    def __init__(self, on_info, on_stats, on_disconnect, on_control=None, on_touch=None,
+    def __init__(self, on_info, on_stats, on_disconnect, on_control=None,
                  local_port=P.PORT, wifi_port: int | None = None, ssl_context: ssl.SSLContext | None = None):
         self.on_info, self.on_stats, self.on_disconnect = on_info, on_stats, on_disconnect
         self.on_control = on_control or (lambda c, d: None)
-        self.on_touch = on_touch or (lambda c, t: None)
         self.local_port, self.wifi_port, self.ssl_context = local_port, wifi_port, ssl_context
         # a plain asyncio loop: with PyGObject's asyncio support active, new_event_loop() would
         # hand out a GLib-based loop, which doesn't belong on this thread
@@ -163,17 +143,16 @@ class Server:
         sock = writer.get_extra_info("socket")
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 512 * 1024)
         c = Conn(self, writer, secure)
         self.conns.add(c)
         log.info("connection from %s:%d (%s)", c.addr[0], c.addr[1], c.transport_name)
         try:
             while c.alive:
-                hdr = await reader.readexactly(P.HEADER.size)
+                hdr = await asyncio.wait_for(reader.readexactly(P.HEADER.size), IDLE_TIMEOUT_S)
                 typ, n = P.HEADER.unpack(hdr)
                 if n > 1 << 20:
                     break
-                body = await reader.readexactly(n)
+                body = await asyncio.wait_for(reader.readexactly(n), IDLE_TIMEOUT_S)
                 if typ == P.T_PING:
                     t1 = time.monotonic_ns()
                     c._write(P.pong(P.parse_ping(body), t1, time.monotonic_ns()))
@@ -182,10 +161,10 @@ class Server:
                     self.on_info(c, c.info)
                 elif typ == P.T_STATS and c.info:
                     self.on_stats(c, json.loads(body))
-                elif typ == P.T_TOUCH and c.ready:
-                    self.on_touch(c, P.parse_touch(body))
                 elif typ == P.T_CONTROL and c.ready:
                     self.on_control(c, json.loads(body))
+        except asyncio.TimeoutError:
+            log.info("%s: no keepalive for %d s", c.name, IDLE_TIMEOUT_S)
         except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError, ValueError, struct.error):
             pass
         finally:

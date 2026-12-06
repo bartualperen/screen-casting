@@ -1,5 +1,6 @@
 package dev.screencasting.client
 
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -20,7 +21,8 @@ import kotlin.concurrent.thread
 
 /**
  * One connection to a host: USB (plain TCP through `adb reverse`) or Wi-Fi (TLS with the
- * host certificate pinned once paired). Receives video, keeps the clocks in sync, sends stats.
+ * host certificate pinned once paired). Receives what plays on the computer and its
+ * notifications, sends button presses and the battery level.
  */
 class Link(
     private val target: Target,
@@ -33,47 +35,35 @@ class Link(
 
     interface Listener {
         fun onHello(link: Link, info: JSONObject)
-        fun onConfig(cfg: JSONObject)
-        fun onVideo(frame: Frame)
         fun onPairCode(code: String, hostCode: String)
         fun onPaired(hostName: String)
         fun onDenied()
         fun onRemote(state: JSONObject)
-        fun onArt(id: String, jpeg: ByteArray)
+        fun onArt(id: String, image: ByteArray)
+        fun onNotifications(state: JSONObject)
     }
-
-    class Frame(val data: ByteArray, val captureHostNs: Long, val key: Boolean, val arrivalNs: Long)
 
     companion object {
         // keep in sync with host/screencasting/protocol.py
-        const val VERSION = 2
+        const val VERSION = 3
         const val T_HELLO = 0x01
-        const val T_VIDEO = 0x02
-        const val T_CONFIG = 0x03
         const val T_PAIR = 0x04
         const val T_PAIRED = 0x05
         const val T_DENIED = 0x06
         const val T_REMOTE = 0x07
         const val T_ART = 0x08
+        const val T_NOTIFY = 0x09
         const val T_PING = 0x10
         const val T_PONG = 0x11
         const val T_STATS = 0x12
         const val T_INFO = 0x13
         const val T_CONTROL = 0x14
-        const val T_TOUCH = 0x15
-        const val TOUCH_DOWN = 0
-        const val TOUCH_MOVE = 1
-        const val TOUCH_UP = 2
-        const val TOUCH_CANCEL = 3
+        private const val PING_EVERY_MS = 2000L
+        // the host answers every ping: this much silence means the connection is gone
+        private const val READ_TIMEOUT_MS = 10_000
+        private const val MAX_MESSAGE = 16 shl 20
     }
 
-    /** host clock - device clock (ns), from the sample with the lowest round trip. */
-    @Volatile var offsetNs = 0L
-        private set
-    @Volatile var synced = false
-        private set
-    @Volatile var bestRttNs = 0L
-        private set
     val secure get() = target.secure
 
     @Volatile private var running = true
@@ -81,35 +71,34 @@ class Link(
     @Volatile private var serverFp: String? = null
     private var out: DataOutputStream? = null
     private val writeLock = Any()
-    private val samples = ArrayDeque<LongArray>() // [rtt, offset]
     private val bg = Executors.newSingleThreadExecutor()
     private val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
-    fun hostToDevice(hostNs: Long) = hostNs - offsetNs
-
+    /** Safe on the UI thread: closing a TLS socket writes to the network (close_notify), which
+     *  Android forbids on the main thread. */
     fun stop() {
         running = false
-        try { socket?.close() } catch (_: IOException) {}
+        val s = socket ?: return
+        thread(name = "close") { try { s.close() } catch (_: IOException) {} }
     }
 
-    /** Safe to call from the UI thread. */
-    fun sendStats(j: JSONObject) {
-        val b = j.toString().toByteArray()
-        if (!bg.isShutdown) bg.execute { send(T_STATS, b) }
-    }
+    /** Battery level etc. Safe to call from the UI thread. */
+    fun sendStats(j: JSONObject) = post(T_STATS, j)
 
-    /** Remote buttons: action ("playpause", "next", "prev", "seek", "volume", "mute", "select"). */
+    /** Remote buttons: "playpause", "next", "prev", "seek", "seek_by", "volume", "mute", "select",
+     *  and "dismiss" / "dismiss_all" for notifications. Safe to call from the UI thread. */
     fun sendControl(action: String, value: Any?) {
         val j = JSONObject().put("action", action)
         if (value != null) j.put("value", value)
-        val b = j.toString().toByteArray()
-        if (!bg.isShutdown) bg.execute { send(T_CONTROL, b) }
+        post(T_CONTROL, j)
     }
 
-    /** Touch on the picture, x/y in 0..1. Safe to call from the UI thread. */
-    fun sendTouch(action: Int, slot: Int, x: Float, y: Float) {
-        val b = ByteBuffer.allocate(10).put(action.toByte()).put(slot.toByte()).putFloat(x).putFloat(y).array()
-        if (!bg.isShutdown) bg.execute { send(T_TOUCH, b) }
+    private fun post(typ: Int, j: JSONObject) {
+        val b = j.toString().toByteArray()
+        try {
+            if (!bg.isShutdown) bg.execute { send(typ, b) }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
     }
 
     /** Connects and runs until the connection ends. Returns true if the host talked to us. */
@@ -118,9 +107,10 @@ class Link(
         try {
             val plain = Socket()
             plain.tcpNoDelay = true
-            plain.receiveBufferSize = 1 shl 20
             plain.connect(InetSocketAddress(target.host, target.port), if (target.secure) 2000 else 1000)
+            plain.soTimeout = READ_TIMEOUT_MS
             val s = if (target.secure) tls(plain) else plain
+            s.soTimeout = READ_TIMEOUT_MS
             if (target.secure) serverFp?.let { hosts.updateAddr(it, target.host) }
             socket = s
             synchronized(writeLock) { out = DataOutputStream(BufferedOutputStream(s.getOutputStream())) }
@@ -131,8 +121,8 @@ class Link(
             thread(name = "ping") { pingLoop(s) }
             readLoop(DataInputStream(BufferedInputStream(s.getInputStream(), 1 shl 16))) { talked = true }
         } catch (e: IOException) {
-            // no host there, or the connection dropped
-            if (target.secure) android.util.Log.i("ScreenCasting", "${target.host}:${target.port}: ${e.message}")
+            // no host there, the connection dropped, or the host went silent
+            if (target.secure || talked) android.util.Log.i("ScreenCasting", "${target.host}:${target.port}: ${e.message}")
         } finally {
             running = false
             try { socket?.close() } catch (_: IOException) {}
@@ -167,41 +157,34 @@ class Link(
         while (running) {
             val typ = inp.readUnsignedByte()
             val len = inp.readInt()
+            if (len < 0 || len > MAX_MESSAGE) throw IOException("bad message length $len")
+            val body = ByteArray(len).also { inp.readFully(it) }
             talked()
             when (typ) {
-                T_VIDEO -> {
-                    val flags = inp.readUnsignedByte()
-                    val cap = inp.readLong()
-                    val data = ByteArray(len - 9)
-                    inp.readFully(data)
-                    listener.onVideo(Frame(data, cap, flags and 1 != 0, System.nanoTime()))
-                }
-                T_PONG -> {
-                    val t0 = inp.readLong()
-                    val t1 = inp.readLong()
-                    val t2 = inp.readLong()
-                    onPong(t0, t1, t2, System.nanoTime())
-                }
+                T_PONG -> {}  // keepalive answer
                 T_ART -> {
-                    val idLen = inp.readUnsignedByte()
-                    val id = ByteArray(idLen).also { inp.readFully(it) }
-                    val jpeg = ByteArray(len - 1 - idLen).also { inp.readFully(it) }
-                    listener.onArt(String(id), jpeg)
+                    val idLen = body[0].toInt() and 0xff
+                    if (len > 1 + idLen) {
+                        listener.onArt(String(body, 1, idLen), body.copyOfRange(1 + idLen, len))
+                    }
                 }
-                else -> {
-                    val b = ByteArray(len)
-                    inp.readFully(b)
-                    val j = if (len > 0) JSONObject(String(b, Charsets.UTF_8)) else JSONObject()
+                T_HELLO, T_PAIR, T_PAIRED, T_DENIED, T_REMOTE, T_NOTIFY -> {
+                    val j = try {
+                        if (len > 0) JSONObject(String(body, Charsets.UTF_8)) else JSONObject()
+                    } catch (_: JSONException) {
+                        continue
+                    }
                     when (typ) {
                         T_HELLO -> listener.onHello(this, j)
-                        T_CONFIG -> listener.onConfig(j)
                         T_PAIR -> listener.onPairCode(
                             Hosts.pairingCode(serverFp ?: "", deviceInfo.getString("id"), nonce), j.optString("code"))
                         T_PAIRED -> onPaired(j)
                         T_DENIED -> { listener.onDenied(); return }
                         T_REMOTE -> listener.onRemote(j)
+                        T_NOTIFY -> listener.onNotifications(j)
                     }
                 }
+                else -> {}  // e.g. video from a computer that still runs the screen-mirroring version
             }
         }
     }
@@ -217,28 +200,13 @@ class Link(
     }
 
     private fun pingLoop(s: Socket) {
-        var n = 0
         try {
             while (running && socket === s) {
                 send(T_PING, ByteBuffer.allocate(8).putLong(System.nanoTime()).array())
-                n++
-                Thread.sleep(if (n < 30) 100 else 1000)
+                Thread.sleep(PING_EVERY_MS)
             }
         } catch (_: InterruptedException) {
         }
-    }
-
-    private fun onPong(t0: Long, t1: Long, t2: Long, t3: Long) {
-        val rtt = (t3 - t0) - (t2 - t1)
-        val off = ((t1 - t0) + (t2 - t3)) / 2
-        synchronized(samples) {
-            samples.addLast(longArrayOf(rtt, off))
-            while (samples.size > 20) samples.removeFirst()
-            val best = samples.minBy { it[0] }
-            bestRttNs = best[0]
-            offsetNs = best[1]
-        }
-        synced = true
     }
 
     private fun send(typ: Int, payload: ByteArray) {

@@ -22,33 +22,19 @@ done
 
 missing=()
 check_py() { python3 -c "$1" 2>/dev/null || missing+=("$2"); }
-check_py "import gi; gi.require_version('Gst','1.0'); from gi.repository import Gst" "python3-gi + gir1.2-gstreamer-1.0"
+check_py "import gi; gi.require_version('Gio','2.0'); from gi.repository import Gio" "python3-gi"
+check_py "import gi; gi.require_version('GdkPixbuf','2.0'); from gi.repository import GdkPixbuf" "gir1.2-gdkpixbuf-2.0"
 check_py "import PyQt6.QtWidgets" "python3-pyqt6"
-for cmd in pipewire pw-cli pw-dump pw-metadata pactl openssl kscreen-doctor; do
-  command -v "$cmd" >/dev/null || missing+=("$cmd")
-done
-python3 - <<'EOF' || missing+=("GStreamer plugins: gstreamer1.0-pipewire, gstreamer1.0-plugins-bad (va), gstreamer1.0-plugins-good")
-import gi, sys
-gi.require_version('Gst', '1.0')
-from gi.repository import Gst
-Gst.init(None)
-need = ["pipewiresrc", "vapostproc", "vah264enc", "h264parse", "appsink", "queue"]
-miss = [e for e in need if not Gst.ElementFactory.find(e)]
-if miss:
-    print("missing GStreamer elements:", ", ".join(miss), file=sys.stderr)
-    sys.exit(1)
-EOF
+command -v openssl >/dev/null || missing+=("openssl")
 if ((${#missing[@]})); then
   echo "Missing dependencies:" >&2
   printf '  - %s\n' "${missing[@]}" >&2
-  echo "On Ubuntu/Kubuntu: sudo apt install python3-gi gir1.2-gstreamer-1.0 python3-pyqt6 \\" >&2
-  echo "    gstreamer1.0-pipewire gstreamer1.0-plugins-extra (or -bad on older releases) gstreamer1.0-plugins-good pipewire-bin pulseaudio-utils libkscreen-bin" >&2
+  echo "On Ubuntu/Kubuntu: sudo apt install python3-gi gir1.2-gdkpixbuf-2.0 python3-pyqt6 openssl wireplumber" >&2
   exit 1
 fi
+command -v wpctl >/dev/null || echo "note: wpctl not found - the PC's volume can't be shown or changed (sudo apt install wireplumber)"
 command -v adb >/dev/null || echo "note: adb not found - USB plug-and-play disabled (sudo apt install adb)"
 systemctl is-active --quiet avahi-daemon 2>/dev/null || echo "note: avahi-daemon not running - devices cannot find this PC on Wi-Fi by themselves"
-command -v ffplay >/dev/null || echo "note: ffplay not found - the sync test needs ffmpeg"
-command -v mpv >/dev/null || echo "note: mpv not found - casting files/links needs it (sudo apt install mpv)"
 
 mkdir -p "$PREFIX" "$BIN" "$DATA/applications"
 rm -rf "$PREFIX/screencasting"

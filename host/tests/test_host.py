@@ -1,5 +1,6 @@
 """Unit tests for the parts of the host that don't need a desktop session."""
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -8,41 +9,41 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from screencasting import audio, display, protocol as P  # noqa: E402
+import gi  # noqa: E402
+
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, GLib  # noqa: E402
+
+from screencasting import icons, notifications, protocol as P, remote  # noqa: E402
 from screencasting.adb import parse_devices  # noqa: E402
 from screencasting.config import Config  # noqa: E402
 from screencasting.security import DeviceStore  # noqa: E402
 
 
-class RoutingTest(unittest.TestCase):
-    # process tree: 1 <- 100 (browser) <- 150 (audio utility) ; 1 <- 200 (player) ; 1 <- 300 (chat)
-    PARENTS = {100: 1, 150: 100, 200: 1, 300: 1}
+def _decode(image: bytes) -> GdkPixbuf.Pixbuf:
+    loader = GdkPixbuf.PixbufLoader()
+    loader.write(image)
+    loader.close()
+    return loader.get_pixbuf()
 
-    def parent(self, pid):
-        return self.PARENTS.get(pid)
 
-    def test_child_process_follows_window_owner(self):
-        owners = {100: "sink_1"}
-        self.assertEqual(audio.owner_sink(150, owners, self.parent), "sink_1")
-        self.assertEqual(audio.owner_sink(100, owners, self.parent), "sink_1")
-        self.assertIsNone(audio.owner_sink(200, owners, self.parent))
-        self.assertIsNone(audio.owner_sink(0, owners, self.parent))
+class _Env:
+    """Temporarily set environment variables."""
 
-    def test_plan_moves_only_what_changed(self):
-        streams = [
-            {"id": 11, "pid": 150, "name": "browser"},
-            {"id": 12, "pid": 200, "name": "player"},
-            {"id": 13, "pid": 300, "name": "chat"},
-            {"id": 14, "pid": 999, "name": audio.SINK_PREFIX + "_1_out"},
-        ]
-        moves = audio.plan_routes(streams, {100: "sink_1"}, routed={12: "sink_1"}, parent=self.parent)
-        # browser audio follows its window; the player left the device; chat and our own output untouched
-        self.assertEqual(moves, [(11, "sink_1"), (12, None)])
+    def __init__(self, **kw):
+        self.kw, self.old = kw, {}
 
-    def test_window_moved_between_devices(self):
-        streams = [{"id": 11, "pid": 150, "name": "b"}]
-        self.assertEqual(audio.plan_routes(streams, {100: "sink_2"}, {11: "sink_1"}, self.parent), [(11, "sink_2")])
-        self.assertEqual(audio.plan_routes(streams, {100: "sink_2"}, {11: "sink_2"}, self.parent), [])
+    def __enter__(self):
+        for k, v in self.kw.items():
+            self.old[k] = os.environ.get(k)
+            os.environ[k] = v
+
+    def __exit__(self, *_):
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 class PairingTest(unittest.TestCase):
@@ -65,37 +66,6 @@ class PairingTest(unittest.TestCase):
             self.assertFalse(store.is_paired("dev-1", token))
 
 
-class DisplayTest(unittest.TestCase):
-    def test_stream_size_keeps_aspect_and_limits(self):
-        self.assertEqual(display.stream_size(1080, 2400), (1920, 864))   # portrait phone -> landscape
-        self.assertEqual(display.stream_size(1920, 1200), (1920, 1200))
-        self.assertEqual(display.stream_size(2560, 1600), (1920, 1200))
-        self.assertEqual(display.stream_size(1280, 800), (1280, 800))    # never upscaled
-
-    def test_auto_scale(self):
-        self.assertEqual(display.auto_scale(1920, 2400, 1080, 409), 1.75)  # 6.4" phone
-        self.assertEqual(display.auto_scale(1336, 1340, 800, 190), 1.25)   # 8.7" tablet
-        self.assertEqual(display.auto_scale(1920, 1920, 1200, 224), 1.5)   # 10" tablet
-        self.assertEqual(display.auto_scale(1920, 0, 0, 0), 1.0)
-
-    def test_matches_detects_copied_settings(self):
-        tablet = {"id": 4, "pos": {"x": 6400, "y": 0}, "size": {"width": 1920, "height": 864}, "scale": 1.75}
-        self.assertFalse(display.matches(tablet, 1336, 800, 1.25, (6400, 0)))  # got the phone's settings
-        ok = dict(tablet, size={"width": 1336, "height": 800}, scale=1.25)
-        self.assertTrue(display.matches(ok, 1336, 800, 1.25, (6400, 0)))
-        self.assertFalse(display.matches(ok, 1336, 800, 1.25, (7000, 0)))
-
-    def test_new_monitor_goes_right_of_everything(self):
-        outs = [
-            {"id": 1, "enabled": True, "pos": {"x": 0, "y": 0}, "size": {"width": 2560, "height": 1440}, "scale": 1},
-            {"id": 2, "enabled": True, "pos": {"x": 2560, "y": 185}, "size": {"width": 1920, "height": 1080}, "scale": 1},
-            {"id": 4, "enabled": True, "pos": {"x": 4480, "y": 185}, "size": {"width": 1920, "height": 864}, "scale": 1.75},
-            {"id": 5, "enabled": True, "pos": {"x": 4480, "y": 185}, "size": {"width": 1336, "height": 800}, "scale": 1},
-            {"id": 9, "enabled": False, "pos": {"x": 9000, "y": 0}, "size": {"width": 800, "height": 600}, "scale": 1},
-        ]
-        self.assertEqual(display.free_position(outs, 5), (4480 + round(1920 / 1.75), 0))
-
-
 class AdbTest(unittest.TestCase):
     def test_parse_devices_skips_emulators_and_reads_model(self):
         out = ("List of devices attached\n"
@@ -112,136 +82,241 @@ class ConfigTest(unittest.TestCase):
     def test_roundtrip_and_bad_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
-            c = Config(video_delay_ms=100, audio_offset_ms=-30)
-            c.save(path)
-            self.assertEqual(Config.load(path).audio_delay_ms, 70)
-            path.write_text(json.dumps({"video_delay_ms": "oops", "bitrate_kbps": 8000, "unknown": 1}))
+            Config(notifications=False, wifi_port=30000).save(path)
+            c = Config.load(path)
+            self.assertFalse(c.notifications)
+            self.assertEqual(c.wifi_port, 30000)
+            path.write_text(json.dumps({"wifi_port": "oops", "launch_on_plug": False, "unknown": 1}))
             c2 = Config.load(path)
-            self.assertEqual(c2.video_delay_ms, Config().video_delay_ms)
-            self.assertEqual(c2.bitrate_kbps, 8000)
+            self.assertEqual(c2.wifi_port, Config().wifi_port)
+            self.assertFalse(c2.launch_on_plug)
 
-    def test_audio_delay_never_negative(self):
-        self.assertEqual(Config(video_delay_ms=20, audio_offset_ms=-50).audio_delay_ms, 0)
+    def test_old_screen_mirroring_settings_are_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps({"video_delay_ms": 80, "touch_input": True, "wifi_enabled": False}))
+            c = Config.load(path)
+            self.assertFalse(c.wifi_enabled)
+            c.save(path)
+            self.assertNotIn("video_delay_ms", json.loads(path.read_text()))
 
 
 class ProtocolTest(unittest.TestCase):
-    def test_video_frame_layout(self):
-        raw = P.video(True, 123456789, b"\x00\x00\x00\x01\x65")
-        typ, n = P.HEADER.unpack(raw[:5])
-        self.assertEqual((typ, n), (P.T_VIDEO, 9 + 5))
-        flags, cap = struct.unpack(">Bq", raw[5:14])
-        self.assertEqual((flags, cap), (P.F_KEY, 123456789))
-        self.assertEqual(raw[14:], b"\x00\x00\x00\x01\x65")
-
     def test_ping_pong(self):
         self.assertEqual(P.parse_ping(struct.pack(">q", -5)), -5)
         raw = P.pong(1, 2, 3)
+        self.assertEqual(P.HEADER.unpack(raw[:5]), (P.T_PONG, 24))
         self.assertEqual(struct.unpack(">qqq", raw[5:]), (1, 2, 3))
 
+    def test_art_layout(self):
+        raw = P.art("n0123", b"\x89PNG")
+        typ, n = P.HEADER.unpack(raw[:5])
+        self.assertEqual((typ, n), (P.T_ART, 1 + 5 + 4))
+        self.assertEqual(raw[5], 5)
+        self.assertEqual(raw[6:11], b"n0123")
+        self.assertEqual(raw[11:], b"\x89PNG")
 
-class CastTest(unittest.TestCase):
-    def test_sources(self):
-        from screencasting import cast
-        self.assertEqual(cast.normalize("https://youtu.be/x"), "https://youtu.be/x")
-        self.assertTrue(cast.normalize("video.mp4").startswith("/"))
-        self.assertEqual(cast.ytdl_format(800), "bv*[height<=800]+ba/b[height<=800]/bv*+ba/b")
 
-    def test_dolphin_menu_lists_devices(self):
-        import os
-        from screencasting import desktop
-        with tempfile.TemporaryDirectory() as tmp:
-            old = os.environ.get("XDG_DATA_HOME")
-            os.environ["XDG_DATA_HOME"] = tmp
-            try:
-                desktop.write_service_menu([("id-1", "Tablet"), ("id-2", "Phone")])
-                f = desktop.service_menu_file()
-                text = f.read_text()
-                self.assertTrue(os.access(f, os.X_OK))  # KIO ignores non-executable menus
-            finally:
-                if old is None:
-                    del os.environ["XDG_DATA_HOME"]
-                else:
-                    os.environ["XDG_DATA_HOME"] = old
-        self.assertIn("Actions=castAny;cast0;cast1;", text)
-        self.assertIn("cast --device id-2 %F", text)
-        self.assertIn("Name=Tablet", text)
+class ServerTest(unittest.TestCase):
+    """A device on a real socket: what it is sent right after HELLO arrives, pings are answered."""
+
+    @staticmethod
+    def _read(sock) -> tuple[int, bytes]:
+        def exactly(n):
+            buf = b""
+            while len(buf) < n:
+                chunk = sock.recv(n - len(buf))
+                if not chunk:
+                    raise ConnectionError("closed")
+                buf += chunk
+            return buf
+        typ, n = P.HEADER.unpack(exactly(P.HEADER.size))
+        return typ, exactly(n)
+
+    def test_messages_sent_right_after_hello_are_not_lost(self):
+        import socket
+        from screencasting.server import Server
+        controls = []
+
+        def on_info(conn, info):  # what the controller does when a device is accepted
+            conn.hello()
+            if conn.ready:
+                conn.send(P.T_NOTIFY, {"enabled": True, "items": [{"id": 1}]})
+
+        srv = Server(on_info, lambda c, s: None, lambda c: None, lambda c, m: controls.append(m), local_port=0)
+        srv.start()
+        try:
+            port = srv._servers[0].sockets[0].getsockname()[1]
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                s.sendall(P.message(P.T_INFO, json.dumps({"id": "dev-1", "model": "Tablet", "v": P.VERSION}).encode()))
+                typ, body = self._read(s)
+                self.assertEqual(typ, P.T_HELLO)
+                self.assertEqual(json.loads(body)["v"], P.VERSION)
+                typ, body = self._read(s)
+                self.assertEqual((typ, json.loads(body)["items"]), (P.T_NOTIFY, [{"id": 1}]))
+                s.sendall(P.message(P.T_PING, struct.pack(">q", 1234)))
+                typ, body = self._read(s)
+                self.assertEqual((typ, struct.unpack(">qqq", body)[0]), (P.T_PONG, 1234))
+                s.sendall(P.message(P.T_CONTROL, json.dumps({"action": "dismiss", "value": 7}).encode()))
+                s.sendall(P.message(P.T_PING, struct.pack(">q", 1)))
+                self._read(s)  # the control was handled before this pong
+            self.assertEqual(controls, [{"action": "dismiss", "value": 7}])
+        finally:
+            srv.stop()
 
 
 class ArtTest(unittest.TestCase):
-    def test_transparent_icons_become_jpeg(self):
-        import gi
-        gi.require_version("GdkPixbuf", "2.0")
-        from gi.repository import GdkPixbuf
-        from screencasting import remote
+    def test_transparent_icons_stay_png_covers_become_jpeg(self):
         pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 600, 300)
         pb.fill(0x3DAEE980)
-        ok, png = pb.save_to_bufferv("png", [], [])
-        jpeg = remote.scale_jpeg(bytes(png))
+        _ok, png = pb.save_to_bufferv("png", [], [])
+        icon = remote.scale_art(bytes(png))
+        self.assertEqual(icon[:4], b"\x89PNG")
+        self.assertEqual(_decode(icon).get_width(), remote.ART_SIZE)
+        self.assertTrue(_decode(icon).get_has_alpha())
+
+        cover = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 300, 300)
+        cover.fill(0xFF0000FF)
+        _ok, png = cover.save_to_bufferv("png", [], [])
+        jpeg = remote.scale_art(bytes(png))
         self.assertEqual(jpeg[:2], b"\xff\xd8")
-        out = GdkPixbuf.PixbufLoader()
-        out.write(jpeg)
-        out.close()
-        self.assertEqual(out.get_pixbuf().get_width(), remote.ART_SIZE)
+        self.assertEqual(_decode(jpeg).get_width(), 300)  # never upscaled
 
 
-class FakeMonitor:
-    def __init__(self):
-        self.calls = []
+class IconTest(unittest.TestCase):
+    def test_score_prefers_vectors_then_large_bitmaps(self):
+        self.assertGreater(icons._score("apps/48", ".svg"), icons._score("256x256/apps", ".png"))
+        self.assertGreater(icons._score("256x256/apps", ".png"), icons._score("48x48/apps", ".png"))
+        self.assertEqual(icons._score("apps/22@2x", ".png"), 44)
 
-    def pointer_move(self, x, y):
-        self.calls.append(("move", round(x), round(y)))
+    def test_theme_lookup_follows_inherits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "icons"
+            (base / "mytheme").mkdir(parents=True)
+            (base / "mytheme" / "index.theme").write_text("[Icon Theme]\nName=My\nInherits=parent\n")
+            for theme, rel in (("mytheme", "apps/48"), ("parent", "64x64/apps"), ("hicolor", "128x128/apps")):
+                (base / theme / rel).mkdir(parents=True)
+            pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 64, 64)
+            pb.fill(0x112233FF)
+            for theme, rel, name in (("mytheme", "apps/48", "own"), ("parent", "64x64/apps", "inherited"),
+                                     ("hicolor", "128x128/apps", "fallback"), ("parent", "64x64/apps", "own")):
+                pb.savev(str(base / theme / rel / f"{name}.png"), "png", [], [])
+            icons._indexes.clear()
+            try:
+                with _Env(XDG_DATA_HOME=tmp, XDG_DATA_DIRS=str(Path(tmp) / "none"), HOME=tmp):
+                    self.assertEqual(icons.theme_chain("mytheme"), ["mytheme", "parent", "hicolor"])
+                    self.assertIn("mytheme", icons.find("own", "mytheme"))
+                    self.assertIn("parent", icons.find("inherited", "mytheme"))
+                    self.assertIn("hicolor", icons.find("fallback", "mytheme"))
+                    self.assertIsNone(icons.find("missing", "mytheme"))
+                    f = icons.find("own", "mytheme")
+                    self.assertEqual(icons.find("file://" + f), f)
+                    self.assertEqual(_decode(icons.icon_file_image(f, 32)).get_width(), 32)
+            finally:
+                icons._indexes.clear()
 
-    def pointer_button(self, b, pressed):
-        self.calls.append(("press" if pressed else "release",))
 
-    def pointer_axis(self, dx, dy):
-        self.calls.append(("scroll", round(dy)))
+def _notify_args(app="App", replaces=0, icon="", summary="Hi", body="", hints=None):
+    return GLib.Variant(notifications.NOTIFY_SIG, (app, replaces, icon, summary, body, [], hints or {}, -1))
 
 
-class TouchMouseTest(unittest.TestCase):
+class NotificationParseTest(unittest.TestCase):
+    def test_markup_becomes_plain_text(self):
+        self.assertEqual(notifications.plain_text("<b>Ali</b>: selam&amp;merhaba<br/>second  line", 100),
+                         "Ali: selam&merhaba\nsecond line")
+        self.assertEqual(notifications.plain_text("x" * 20, 10), "x" * 9 + "…")
+
+    def test_hints(self):
+        pixels = bytes(range(256)) * 3  # 16 x 12 RGBA
+        hints = {"urgency": GLib.Variant("y", 2), "transient": GLib.Variant("b", True),
+                 "desktop-entry": GLib.Variant("s", "org.kde.konsole"),
+                 "image-data": GLib.Variant("(iiibiiay)", (16, 12, 64, True, 8, 4, pixels))}
+        d = notifications.parse_notify(_notify_args("Konsole", 7, "utilities-terminal", "Done", "<i>ok</i>", hints))
+        self.assertEqual((d["app"], d["replaces"], d["app_icon"], d["summary"], d["body"]),
+                         ("Konsole", 7, "utilities-terminal", "Done", "ok"))
+        self.assertEqual((d["urgency"], d["transient"], d["entry"]), (2, True, "org.kde.konsole"))
+        self.assertEqual(d["image"][:6], (16, 12, 64, True, 8, 4))
+        self.assertEqual(d["image"][6], pixels)
+        image = notifications.resolve_icon(d)
+        self.assertEqual(image[:4], b"\x89PNG")
+        self.assertEqual(_decode(image).get_width(), 16)
+
+    def test_defaults(self):
+        d = notifications.parse_notify(_notify_args())
+        self.assertEqual((d["urgency"], d["transient"], d["image"], d["entry"]), (1, False, None, ""))
+
+
+class NotificationCenterTest(unittest.TestCase):
     def setUp(self):
-        from screencasting.touchmouse import TouchMouse
-        self.mon = FakeMonitor()
-        self.tm = TouchMouse(self.mon, lambda: (1000, 0))
-        self.tm._arm_timeout = lambda: None  # no main loop in tests
+        self.changes = 0
+        self.closed_on_pc = []
+        self.nc = notifications.NotificationCenter(self._changed)
+        self.nc.enabled = True
+        self.nc._close_on_pc = self.closed_on_pc.append
 
-    def test_click_only_after_kwin_confirms_position(self):
-        self.tm.touch(0, 0, 100, 50)
-        self.assertEqual(self.mon.calls, [("move", 100, 50)])
-        self.tm.cursor(400, 50)              # cursor somewhere else: no click
-        self.assertEqual(self.mon.calls, [("move", 100, 50)])
-        self.tm.cursor(1100, 50)             # landed on our monitor
-        self.tm.touch(2, 0, 100, 50)
-        self.assertEqual(self.mon.calls[1:], [("press",), ("release",)])
+    def _changed(self):
+        self.changes += 1
 
-    def test_quick_tap_clicks_when_confirmed_later(self):
-        self.tm.touch(0, 0, 10, 10)
-        self.tm.touch(2, 0, 10, 10)
-        self.tm.cursor(1010, 10)
-        self.assertEqual(self.mon.calls, [("move", 10, 10), ("press",), ("release",)])
+    def add(self, nid, summary="s", icon=None, **kw):
+        self.nc.add(nid, dict(app="App", summary=summary, body="", **kw), icon)
 
-    def test_same_spot_again_needs_no_new_report(self):
-        self.tm.touch(0, 0, 10, 10)
-        self.tm.cursor(1010, 10)
-        self.tm.touch(2, 0, 10, 10)
-        self.mon.calls.clear()
-        self.tm.touch(0, 0, 10, 10)  # KWin sends nothing: the cursor did not move
-        self.tm.touch(2, 0, 10, 10)
-        self.assertEqual(self.mon.calls, [("move", 10, 10), ("press",), ("release",)])
+    def test_newest_first_and_updates_move_up(self):
+        self.add(1, "first")
+        self.add(2, "second")
+        self.add(1, "first, updated")
+        self.assertEqual([(n.id, n.summary) for n in self.nc.newest_first()], [(1, "first, updated"), (2, "second")])
+        self.assertEqual(self.nc.state()["items"][0]["summary"], "first, updated")
+        self.assertTrue(self.nc.state()["enabled"])
 
-    def test_cancel_never_clicks(self):
-        self.tm.touch(0, 0, 10, 10)
-        self.tm.touch(3, 0, 10, 10)   # cancelled before KWin confirmed the position
-        self.tm.cursor(1010, 10)
-        self.assertNotIn(("press",), self.mon.calls)
+    def test_limit(self):
+        for i in range(notifications.MAX_ITEMS + 5):
+            self.add(i)
+        self.assertEqual(len(self.nc.items), notifications.MAX_ITEMS)
+        self.assertNotIn(0, self.nc.items)
 
-    def test_two_fingers_scroll(self):
-        self.tm.touch(0, 0, 100, 100)
-        self.tm.touch(0, 1, 200, 100)
-        self.tm.touch(1, 0, 100, 80)
-        self.tm.touch(1, 1, 200, 80)
-        self.assertIn(("scroll", 10), self.mon.calls)
-        self.assertNotIn(("press",), self.mon.calls)
+    def test_expired_stays_dismissed_goes(self):
+        self.add(1)
+        self.add(2, transient=True)
+        self.add(3)
+        self.nc.closed(1, notifications.EXPIRED)
+        self.nc.closed(2, notifications.EXPIRED)   # transient: never kept in history
+        self.nc.closed(3, notifications.DISMISSED)
+        self.assertEqual(list(self.nc.items), [1])
+        self.assertEqual(self.closed_on_pc, [])  # the computer closed them itself
+
+    def test_dismiss_on_device_closes_on_pc(self):
+        self.add(1, icon=b"png-1")
+        self.add(2, icon=b"png-1")
+        self.add(3, icon=b"png-2")
+        self.assertEqual(len(self.nc.icons), 2)  # same picture, one icon
+        self.nc.dismiss(3)
+        self.assertEqual(self.closed_on_pc, [3])
+        self.assertEqual(len(self.nc.icons), 1)  # no longer used
+        self.nc.clear()
+        self.assertEqual(sorted(self.closed_on_pc), [1, 2, 3])
+        self.assertEqual((self.nc.items, self.nc.icons), ({}, {}))
+
+    def test_empty_notifications_are_ignored(self):
+        self.nc.add(1, {"app": "App", "summary": "", "body": ""}, None)
+        self.assertEqual(self.nc.items, {})
+
+    def test_disabled_collects_nothing(self):
+        self.nc.enabled = False
+        self.add(1)
+        self.assertEqual(self.nc.items, {})
+
+
+class DesktopTest(unittest.TestCase):
+    def test_entry_and_old_cast_menu_cleanup(self):
+        from screencasting import desktop
+        self.assertIn("Name=Screen Casting", desktop.desktop_entry())
+        self.assertIn("X-KDE-autostart-after=panel", desktop.desktop_entry(autostart=True))
+        with tempfile.TemporaryDirectory() as tmp, _Env(XDG_DATA_HOME=tmp, DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent"):
+            f = desktop.service_menu_file()
+            f.parent.mkdir(parents=True)
+            f.write_text("[Desktop Entry]\nExec=screen-casting cast %F\n")
+            desktop.remove_screen_mirroring_leftovers()
+            self.assertFalse(f.exists())
 
 
 if __name__ == "__main__":

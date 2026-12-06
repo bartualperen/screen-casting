@@ -1,7 +1,7 @@
-"""Remote control: what plays on the PC (MPRIS players and our cast players) and the volume.
+"""Remote control: what plays on the PC (MPRIS players) and the volume.
 
-Devices get a small JSON state once a second (and right after changes) plus the
-album art as a JPEG; their buttons come back as CONTROL messages.
+Devices get a small JSON state once a second while something plays (and right after
+changes) plus the album art; their buttons come back as CONTROL messages.
 """
 import hashlib
 import logging
@@ -15,8 +15,10 @@ import urllib.request
 
 import gi
 
-gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+from . import icons  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -25,34 +27,14 @@ _DESKTOP_DIRS = [os.path.expanduser("~/.local/share/applications"), "/usr/local/
                  "/usr/share/applications", "/var/lib/snapd/desktop/applications",
                  "/var/lib/flatpak/exports/share/applications",
                  os.path.expanduser("~/.local/share/flatpak/exports/share/applications")]
-_ICON_DIRS = [os.path.expanduser("~/.local/share/icons/hicolor"), "/usr/share/icons/hicolor"]
-_ICON_SIZES = ("512x512", "256x256", "scalable", "192x192", "128x128", "96x96", "64x64", "48x48")
 MPRIS_PATH = "/org/mpris/MediaPlayer2"
 PLAYER_IFACE = "org.mpris.MediaPlayer2.Player"
 ART_SIZE = 480
 
 
-def find_icon(icon: str) -> str | None:
-    """Icon file for an Icon= value (absolute path or a hicolor/pixmaps name), largest first."""
-    if not icon:
-        return None
-    if os.path.isabs(icon):
-        return icon if os.path.exists(icon) else None
-    for base in _ICON_DIRS:
-        for size in _ICON_SIZES:
-            for ext in ("png", "svg"):
-                f = os.path.join(base, size, "apps", f"{icon}.{ext}")
-                if os.path.exists(f):
-                    return f
-    for ext in ("png", "svg"):
-        f = f"/usr/share/pixmaps/{icon}.{ext}"
-        if os.path.exists(f):
-            return f
-    return None
-
-
 def desktop_info(candidates: list[str]) -> tuple[str | None, str | None]:
-    """(Name, icon file) from the first desktop file found among candidate ids."""
+    """(Name, Icon) from the first desktop file found among candidate ids. The icon is
+    looked up later, on the art thread (indexing an icon theme takes a moment)."""
     for cid in candidates:
         if not cid:
             continue
@@ -74,7 +56,7 @@ def desktop_info(candidates: list[str]) -> tuple[str | None, str | None]:
                             icon = line[5:]
             except OSError:
                 continue
-            return name, find_icon(icon or "")
+            return name, icon
     return None, None
 
 
@@ -145,7 +127,7 @@ class MprisPlayer:
             "length_ms": int(md.get("mpris:length") or 0) // 1000,
             "can_next": bool(self._prop("CanGoNext", False)), "can_prev": bool(self._prop("CanGoPrevious", False)),
             "can_seek": bool(self._prop("CanSeek", False)),
-            "art_url": md.get("mpris:artUrl") or ("file://" + self.icon if self.icon else ""),
+            "art_url": md.get("mpris:artUrl") or ("icon:" + self.icon if self.icon else ""),
             "art_kind": "cover" if md.get("mpris:artUrl") else "icon",
         }
 
@@ -250,62 +232,64 @@ def toggle_mute():
 
 # -- album art --------------------------------------------------------------------
 class ArtCache:
-    """url -> (id, JPEG); loads in the background, calls on_ready() on the main loop."""
+    """url -> (id, image); loads in the background, calls on_ready() on the main loop."""
+
+    RETRY_S = 60
 
     def __init__(self, on_ready):
         self.on_ready = on_ready
         self.ready: dict[str, tuple[str, bytes]] = {}
         self.loading: set[str] = set()
+        self.failed: dict[str, float] = {}
 
     def get(self, url: str) -> tuple[str, bytes] | None:
         if not url:
             return None
         if url in self.ready:
             return self.ready[url]
-        if url not in self.loading:
+        if url not in self.loading and time.monotonic() - self.failed.get(url, -self.RETRY_S) >= self.RETRY_S:
             self.loading.add(url)
             threading.Thread(target=self._load, args=(url,), daemon=True).start()
         return None
 
     def _load(self, url):
         try:
-            if url.startswith("file://"):
-                with open(urllib.parse.unquote(urllib.parse.urlparse(url).path), "rb") as f:
-                    raw = f.read(8 << 20)
-            elif url.startswith(("http://", "https://")):
-                req = urllib.request.Request(url, headers={"User-Agent": "screen-casting"})
-                with urllib.request.urlopen(req, timeout=5) as r:
-                    raw = r.read(8 << 20)
-            else:
-                return
-            jpeg = scale_jpeg(raw)
+            image = load_art(url)
         except Exception as e:  # noqa: BLE001 - art is optional
             log.debug("album art %s: %s", url, e)
-            return
-        finally:
-            self.loading.discard(url)
+            image = None
         art_id = hashlib.sha1(url.encode()).hexdigest()[:12]
-        if len(self.ready) > 32:
-            self.ready.clear()
-        self.ready[url] = (art_id, jpeg)
-        GLib.idle_add(lambda: (self.on_ready(), False)[1])
+
+        def done():
+            self.loading.discard(url)
+            if image is None:
+                self.failed[url] = time.monotonic()
+                return False
+            if len(self.ready) > 32:
+                self.ready.clear()
+            self.ready[url] = (art_id, image)
+            self.on_ready()
+            return False
+        GLib.idle_add(done)
 
 
-def scale_jpeg(raw: bytes, size: int = ART_SIZE) -> bytes:
-    loader = GdkPixbuf.PixbufLoader()
-    loader.write(raw)
-    loader.close()
-    pb = loader.get_pixbuf()
-    s = min(1.0, size / max(pb.get_width(), pb.get_height()))
-    if s < 1.0:
-        pb = pb.scale_simple(max(1, int(pb.get_width() * s)), max(1, int(pb.get_height() * s)),
-                             GdkPixbuf.InterpType.BILINEAR)
-    if pb.get_has_alpha():
-        # JPEG has no alpha: flatten icons onto the panel's dark tile colour
-        flat = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, pb.get_width(), pb.get_height())
-        flat.fill(0x232323FF)
-        pb.composite(flat, 0, 0, pb.get_width(), pb.get_height(), 0, 0, 1, 1,
-                     GdkPixbuf.InterpType.BILINEAR, 255)
-        pb = flat
-    ok, data = pb.save_to_bufferv("jpeg", ["quality"], ["85"])
-    return bytes(data)
+def load_art(url: str) -> bytes | None:
+    """Cover (file/http URL) or app icon ("icon:<name>") -> image bytes for the device."""
+    if url.startswith("icon:"):
+        path = icons.find(url[5:])
+        return icons.icon_file_image(path, 256) if path else None
+    if url.startswith("file://"):
+        with open(urllib.parse.unquote(urllib.parse.urlparse(url).path), "rb") as f:
+            raw = f.read(8 << 20)
+    elif url.startswith(("http://", "https://")):
+        req = urllib.request.Request(url, headers={"User-Agent": "screen-casting"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            raw = r.read(8 << 20)
+    else:
+        return None
+    return scale_art(raw)
+
+
+def scale_art(raw: bytes, size: int = ART_SIZE) -> bytes:
+    """Covers -> JPEG; app icons (transparent) -> PNG, drawn on the device's themed background."""
+    return icons.scale_image(raw, size)

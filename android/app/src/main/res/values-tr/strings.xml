@@ -7,7 +7,14 @@
     <string name="pair_confirm">Bu kodu bilgisayarda onayla:</string>
     <string name="denied">Bilgisayar bağlantıyı reddetti.</string>
     <string name="update_app">Bilgisayardaki sürüm için bu uygulamanın güncellenmesi gerekiyor.</string>
+    <string name="update_computer">Bilgisayardaki Screen Casting\'i de güncelle: bu sürüm 0.2 veya daha yenisini istiyor.</string>
     <string name="nothing_playing">Şu an bir şey çalmıyor</string>
+    <string name="no_player">Oynatıcı yok</string>
+    <string name="notifications">Bildirimler</string>
+    <string name="no_notifications">Bildirim yok</string>
+    <string name="clear_all">Tümünü temizle</string>
+    <string name="clear">Temizle</string>
+    <string name="just_now">şimdi</string>
     <string name="version_hint">Sürüm %1$s · seçenekler için uzun bas</string>
     <string name="address_title">Bilgisayarın adresi</string>
     <string name="address_message">Yalnızca bilgisayar kendiliğinden bulunamıyorsa gerekir. Yeniden aramak için boş bırak.</string>

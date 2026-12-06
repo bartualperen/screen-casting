@@ -28,12 +28,12 @@ cat > "$ROOT/usr/share/applications/screen-casting.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Screen Casting
-Comment=Use a phone or tablet as a second screen; sound stays on this computer
-Comment[tr]=Telefonu veya tableti ikinci ekran olarak kullan; ses bilgisayarda kalır
+Comment=A phone or tablet as this computer's media dashboard: now playing, notifications, clock
+Comment[tr]=Telefon veya tablet bu bilgisayarın medya paneli olur: çalan medya, bildirimler, saat
 Exec=screen-casting
 Icon=screen-casting
-Categories=AudioVideo;Video;
-Keywords=cast;second screen;tablet;phone;android;
+Categories=AudioVideo;Audio;
+Keywords=remote;media;now playing;notifications;dashboard;tablet;phone;android;
 StartupNotify=false
 EOF
 
@@ -53,22 +53,19 @@ cat > "$ROOT/DEBIAN/control" <<EOF
 Package: screen-casting
 Version: $VERSION
 Architecture: all
-Section: video
+Section: sound
 Priority: optional
 Installed-Size: $SIZE
 Maintainer: bartualperen <bartualperen@users.noreply.github.com>
 Homepage: https://github.com/bartualperen/screen-casting
-Depends: python3 (>= 3.10), python3-gi, gir1.2-gstreamer-1.0, gir1.2-gdkpixbuf-2.0, python3-pyqt6,
- gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good,
- gstreamer1.0-plugins-extra | gstreamer1.0-plugins-bad (>= 1.24), pipewire-bin, wireplumber,
- pulseaudio-utils, libkscreen-bin, openssl
-Recommends: adb, mpv, yt-dlp, ffmpeg, avahi-daemon, xdg-desktop-portal-kde
-Description: use an Android phone or tablet as a second screen, sound stays on the PC
- Screen Casting streams a KDE Plasma (Wayland) virtual monitor to an Android device
- over USB or Wi-Fi with a fixed latency and delays the PC's audio by the same amount,
- so picture and sound stay in sync. It can also cast files and links to a device,
- show what plays on the PC as a remote control, and use the device's touchscreen as
- a mouse. The Android app is available from the project's releases.
+Depends: python3 (>= 3.10), python3-gi, gir1.2-glib-2.0, gir1.2-gdkpixbuf-2.0, python3-pyqt6, openssl
+Recommends: wireplumber, adb, avahi-daemon
+Description: an Android phone or tablet as the PC's media dashboard
+ Screen Casting turns an Android device into a dashboard for this computer, over USB
+ or Wi-Fi: what plays (any MPRIS player) with its cover and controls, the volume, the
+ computer's notifications (which can be cleared from the device), the device's battery
+ and a neon clock whose colours follow the cover art. The Android app is available
+ from the project's releases.
 EOF
 
 mkdir -p "$OUT"

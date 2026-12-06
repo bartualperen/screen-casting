@@ -8,8 +8,14 @@
     <string name="pair_confirm">Confirm this code on the computer:</string>
     <string name="denied">The computer declined the connection.</string>
     <string name="update_app">The computer needs a newer version of this app.</string>
-    <string name="stats" translatable="false">%1$d fps | net %2$.1f | decode %3$.1f ms\nON SCREEN %4$.1f ms (p95 %5$.1f) target %6$d\nlate %7$d | rtt %8$.1f\n%9$s</string>
+    <string name="update_computer">Update Screen Casting on the computer too: this version needs 0.2 or newer.</string>
     <string name="nothing_playing">Nothing is playing</string>
+    <string name="no_player">No player</string>
+    <string name="notifications">Notifications</string>
+    <string name="no_notifications">No notifications</string>
+    <string name="clear_all">Clear all</string>
+    <string name="clear">Clear</string>
+    <string name="just_now">now</string>
     <string name="version_hint">Version %1$s · long press for options</string>
     <string name="address_title">Computer address</string>
     <string name="address_message">Only needed when the computer is not found automatically. Leave empty to search again.</string>

@@ -1,2 +1,2 @@
-"""Screen Casting host: stream a virtual monitor to an Android device, keep audio local."""
-__version__ = "0.1.2"
+"""Screen Casting host: an Android phone or tablet as the media dashboard of this computer."""
+__version__ = "0.2.0"

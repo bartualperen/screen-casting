@@ -7,16 +7,14 @@ import threading
 
 import gi
 
-gi.require_version("Gst", "1.0")
 gi.require_version("Gio", "2.0")
-from gi.repository import GLib, Gst  # noqa: E402
+from gi.repository import GLib  # noqa: E402
 
 from . import __version__  # noqa: E402
 from .config import Config, cache_dir  # noqa: E402
 from .controller import Controller  # noqa: E402
 
-HELP = ("commands: d <ms> video delay | a <ms> audio offset | b <kbps> bitrate | s sync test | "
-        "w send window | c <file|url> cast | p pause | x stop | y/n answer a pairing request | q quit")
+HELP = "commands: s status | c clear notifications | y/n answer a pairing request | q quit"
 _pending = []  # pairing answers waiting for y/n
 
 
@@ -29,29 +27,17 @@ def _console(ctl: Controller, loop: GLib.MainLoop):
 
         def do(fn, *a):
             GLib.idle_add(lambda: (fn(*a), False)[1])
-        try:
-            match p[0]:
-                case "d": do(ctl.set_setting, None, "video_delay_ms", int(p[1]))
-                case "a": do(ctl.set_setting, None, "audio_offset_ms", int(p[1]))
-                case "b": do(ctl.set_setting, None, "bitrate_kbps", int(p[1]))
-                case "y" | "n" if _pending: do(_pending.pop(0), p[0] == "y")
-                case "s": do(ctl.stop_sync_test if ctl.sync_test_running else ctl.start_sync_test)
-                case "w": do(ctl.send_active_window)
-                case "c": do(lambda: print(ctl.cast([line.split(None, 1)[1].strip()]), flush=True))
-                case "p": do(lambda: print(ctl.control("pause"), flush=True))
-                case "x": do(lambda: print(ctl.control("stop"), flush=True))
-                case "q": do(loop.quit)
-                case _: print(HELP, flush=True)
-        except (IndexError, ValueError):
-            print(HELP, flush=True)
-
-
-def _quiet_known_warnings():
-    """GStreamer/PipeWire threads pop a GLib main context they never pushed when the virtual
-    monitor is resized; PyGObject reports it as a Python warning. Harmless and outside our
-    code - hide just that one message."""
-    import warnings
-    warnings.filterwarnings("ignore", message=r".*g_main_context_pop_thread_default.*")
+        match p[0]:
+            case "y" | "n" if _pending:
+                do(_pending.pop(0), p[0] == "y")
+            case "s":
+                do(lambda: print(ctl.status_text(), f"\n{len(ctl.notes.items)} notification(s)", flush=True))
+            case "c":
+                do(ctl.clear_notifications)
+            case "q":
+                do(loop.quit)
+            case _:
+                print(HELP, flush=True)
 
 
 def _setup_logging(verbose: bool):
@@ -74,20 +60,16 @@ def _setup_logging(verbose: bool):
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] in ("cast", "pause", "stop", "next", "prev", "seek", "status"):
-        from .cli import main as cli_main
-        return cli_main(sys.argv[1:])
-    ap = argparse.ArgumentParser(prog="screen-casting",
-                                 description="Use an Android phone/tablet as a second screen; audio stays on this PC.")
+    ap = argparse.ArgumentParser(
+        prog="screen-casting",
+        description="Use an Android phone/tablet as this computer's media dashboard: "
+                    "now playing with controls, volume, notifications and a clock.")
     ap.add_argument("--no-tray", action="store_true", help="run without the tray icon (console commands)")
-    ap.add_argument("--sysmem", action="store_true", help="copy frames through system memory (if DMA-BUF fails)")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--version", action="version", version=f"screen-casting {__version__}")
     args = ap.parse_args()
     _setup_logging(args.verbose)
-    _quiet_known_warnings()
-    Gst.init(None)
-    ctl = Controller(Config.load(), sysmem=args.sysmem)
+    ctl = Controller(Config.load())
     if not ctl.service.claim():
         print("Screen Casting is already running.", file=sys.stderr)
         return 1
@@ -97,26 +79,14 @@ def main() -> int:
         return run(ctl)
 
     loop = GLib.MainLoop()
-    for sig in (signal.SIGINT, signal.SIGTERM):  # handled at the next Python tick (status timer)
+    for sig in (signal.SIGINT, signal.SIGTERM):  # handled at the next Python tick
         signal.signal(sig, lambda *_: GLib.idle_add(loop.quit))
+    GLib.timeout_add(500, lambda: True)  # lets Python handle signals
 
     def pair_prompt(name, code, answer):
         _pending.append(answer)
         print(f"PAIRING REQUEST from {name}: code {code[:3]} {code[3:]} - type y to allow, n to deny", flush=True)
     ctl.pair_prompt = pair_prompt
-
-    def status():
-        for sess in ctl.sessions.values():
-            s = sess.stats
-            if s:
-                logging.info("%s [%s] %s/%s fps | enc %.1f | net %.1f | dec %.1f | screen %.1f ms "
-                             "(p95 %.1f, target %s) | late %s | dropped %s",
-                             sess.name, sess.conn.transport_name if sess.conn else "-", s.get("fps"),
-                             s.get("src_fps"), s.get("enc", 0), s.get("net", 0), s.get("dec", 0),
-                             s.get("e2e", 0), s.get("e2e95", 0), sess.video_delay_ms,
-                             s.get("late"), s.get("dropped"))
-        return True
-    GLib.timeout_add_seconds(2, status)
     ctl.start()
     threading.Thread(target=_console, args=(ctl, loop), daemon=True).start()
     try:
