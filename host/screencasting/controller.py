@@ -5,12 +5,13 @@ delayed audio output (DeviceSession). Wi-Fi devices must be paired once: the
 user confirms a 6-digit code shown on both screens. Devices connected over USB
 are paired automatically, so they can later join over Wi-Fi without a code.
 """
+import json
 import logging
 import socket
 
 from gi.repository import GLib
 
-from . import audio, display, synctest
+from . import audio, desktop, display, synctest
 from . import protocol as P
 from .adb import AdbWatcher
 from .config import Config
@@ -19,6 +20,7 @@ from .kwin import KWinBridge
 from .mdns import Announcer
 from .security import DeviceStore, Identity
 from .server import Server
+from .service import HostService
 from .session import DEVICE_SETTINGS, DeviceSession, main_thread
 
 log = logging.getLogger(__name__)
@@ -46,7 +48,12 @@ class Controller:
         self.router = audio.StreamRouter()
         self.router.enabled = cfg.auto_route_audio
         self.watcher = audio.StreamWatcher(main_thread(self.refresh_routes))
-        self.kwin = KWinBridge(self._on_kwin_report, cfg.shortcut)
+        self.service = HostService()
+        self.service.handle("Cast", lambda sources, device, append: self.cast(list(sources), device, append))
+        self.service.handle("Control", lambda action, device: self.control(action, device))
+        self.service.handle("Status", self.status_json)
+        self.kwin = KWinBridge(self.service, self._on_kwin_report, cfg.shortcut)
+        self.last_cast: str | None = None
         self.adb = AdbWatcher(cfg.port, lambda: self.cfg.launch_on_plug, main_thread(self._on_adb))
         self._queue: list[DeviceSession] = []
         self._starting = False
@@ -55,13 +62,21 @@ class Controller:
 
     # -- lifecycle ----------------------------------------------------------
     def start(self):
+        self.service.start()
         self.server.start()
         if self.announcer:
             self.announcer.start()
         self.kwin.start()
         self.watcher.start()
         self.adb.start()
+        self.update_service_menu()
         self.changed()
+
+    def update_service_menu(self):
+        try:
+            desktop.write_service_menu([(k, v.get("name", k)) for k, v in self.store.paired().items()])
+        except OSError as e:
+            log.warning("could not write the Dolphin menu: %s", e)
 
     def shutdown(self):
         self.stop_sync_test()
@@ -73,6 +88,7 @@ class Controller:
         if self.announcer:
             self.announcer.stop()
         self.server.stop()
+        self.service.stop()
 
     def changed(self):
         for cb in list(self.listeners):
@@ -117,6 +133,7 @@ class Controller:
         if s and s.conn:
             s.conn.close()
         self.store.forget(device_id)
+        self.update_service_menu()
         self.changed()
 
     # -- connections ----------------------------------------------------------
@@ -138,6 +155,7 @@ class Controller:
         token = self.store.pair(conn.device_id, conn.name)
         conn.send(P.T_PAIRED, {"token": token, "fp": self.identity.fingerprint,
                                "name": socket.gethostname(), "port": self.cfg.wifi_port})
+        self.update_service_menu()
 
     def _pair_answer(self, conn, ok: bool):
         if not conn.alive:
@@ -155,7 +173,11 @@ class Controller:
             used = {x.index for x in self.sessions.values()}
             s = DeviceSession(self, conn.device_id, next(i for i in range(1, 99) if i not in used))
             self.sessions[conn.device_id] = s
-        self.store.get(conn.device_id)["name"] = conn.name
+        stored = self.store.get(conn.device_id)
+        renamed = stored.get("name") != conn.name
+        stored["name"] = conn.name
+        if renamed:
+            self.update_service_menu()
         s.attach(conn)
         self.changed()
 
@@ -241,6 +263,53 @@ class Controller:
     def send_active_window(self):
         self.kwin.toggle_active_window()
 
+    # -- casting -----------------------------------------------------------------
+    def pick_session(self, device: str = "") -> DeviceSession | None:
+        """By id, then by name (case-insensitive substring), then the last cast target,
+        then the most recently connected device."""
+        live = [s for s in self.sessions.values() if s.conn and s.state == "streaming"]
+        if device:
+            for s in live:
+                if s.id == device:
+                    return s
+            for s in live:
+                if device.lower() in s.name.lower():
+                    return s
+            return None
+        for s in live:
+            if s.id == self.last_cast:
+                return s
+        return live[-1] if live else None
+
+    def cast(self, sources: list[str], device: str = "", append: bool = False) -> str:
+        if not sources:
+            return "nothing to cast"
+        s = self.pick_session(device)
+        if s is None:
+            return f"no streaming device{f' matching {device!r}' if device else ''}"
+        result = s.cast.play(sources, append)
+        if result == "ok":
+            self.last_cast = s.id
+        self.changed()
+        return result
+
+    def control(self, action: str, device: str = "") -> str:
+        s = self.pick_session(device)
+        if s is None:
+            return "no streaming device"
+        name, _sep, arg = action.partition(" ")
+        return s.cast.control(name, float(arg) if arg else 0)
+
+    def status_json(self) -> str:
+        out = []
+        for s in self.sessions.values():
+            t, d = s.cast.progress()
+            out.append({"id": s.id, "name": s.name, "state": s.state,
+                        "via": s.conn.transport_name if s.conn else None,
+                        "cast": {"title": s.cast.title, "paused": s.cast.paused, "time": t, "duration": d}
+                        if s.cast.active else None})
+        return json.dumps(out)
+
     # -- calibration ----------------------------------------------------------
     def start_sync_test(self, device_id: str | None = None):
         self.stop_sync_test()
@@ -249,7 +318,7 @@ class Controller:
             return
         self._sync_proc = synctest.play(s.sink.name)
         if self._sync_proc:
-            GLib.timeout_add(1500, lambda: (self.kwin.move_to_device(synctest.TITLE, *s.output_pos()), False)[1])
+            self.kwin.place(synctest.TITLE, *s.output_pos())
 
     def stop_sync_test(self):
         if self._sync_proc:

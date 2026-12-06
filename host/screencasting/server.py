@@ -132,10 +132,11 @@ class Server:
         log.info("listening on 127.0.0.1:%d (USB)", self.local_port)
         if self.wifi_port and self.ssl_context:
             try:
+                # IPv4 and IPv6: mDNS often hands devices a link-local IPv6 address
                 self._servers.append(await asyncio.start_server(
-                    lambda r, w: self._handle(r, w, True), "0.0.0.0", self.wifi_port,
+                    lambda r, w: self._handle(r, w, True), None, self.wifi_port,
                     ssl=self.ssl_context, ssl_handshake_timeout=10))
-                log.info("listening on 0.0.0.0:%d (Wi-Fi, TLS)", self.wifi_port)
+                log.info("listening on port %d (Wi-Fi, TLS, IPv4+IPv6)", self.wifi_port)
             except OSError as e:
                 log.warning("Wi-Fi port %d unavailable: %s", self.wifi_port, e)
 

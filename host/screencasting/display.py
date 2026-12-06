@@ -63,7 +63,21 @@ def configure(output_id: int, width: int, height: int, scale: float) -> bool:
         args.insert(0, f"output.{output_id}.mode.{mid}")
     else:
         log.warning("could not add a %dx%d mode; keeping the default size", width, height)
-    return _doctor(*args)
+    ok = _doctor(*args)
+    # KScreen remembers one position for the shared output name, so a second device's monitor
+    # would land on top of the first one: always place it right of everything else.
+    x, y = free_position(outputs(), output_id)
+    return _doctor(f"output.{output_id}.position.{x},{y}") and ok
+
+
+def free_position(outs: list[dict], output_id: int) -> tuple[int, int]:
+    """Top-right corner of the layout, ignoring output_id itself."""
+    others = [o for o in outs if o.get("enabled") and o["id"] != output_id]
+    if not others:
+        return 0, 0
+    right = max(o["pos"]["x"] + round(o["size"]["width"] / (o.get("scale") or 1)) for o in others)
+    top = min(o["pos"]["y"] for o in others)
+    return right, top
 
 
 def current_size(output_id: int) -> tuple[int, int] | None:
@@ -84,10 +98,12 @@ def stream_size(device_w: int, device_h: int, max_w: int = 1920, max_h: int = 12
     return int(w * s) // 8 * 8, int(h * s) // 8 * 8
 
 
-def auto_scale(stream_w: int, device_w_px: int, device_xdpi: float, target_dpi: float = 180) -> float:
-    """Scale so that one logical pixel is about 1/target_dpi inch on the device (handheld distance)."""
+def auto_scale(stream_w: int, device_w_px: int, device_h_px: int, device_xdpi: float) -> float:
+    """Scale so text is readable at the usual viewing distance: one logical pixel is about
+    1/180 inch on a phone (held close) and 1/160 inch on a tablet (> 7" diagonal)."""
     if device_w_px <= 0 or device_xdpi <= 0:
         return 1.0
-    inches = device_w_px / device_xdpi
-    dpi = stream_w / inches
+    diagonal = (device_w_px ** 2 + max(device_h_px, 0) ** 2) ** 0.5 / device_xdpi
+    target_dpi = 160 if diagonal > 7 else 180
+    dpi = stream_w / (device_w_px / device_xdpi)
     return max(1.0, min(3.0, round(dpi / target_dpi * 4) / 4))

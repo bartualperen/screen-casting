@@ -95,8 +95,9 @@ class Link(
             val plain = Socket()
             plain.tcpNoDelay = true
             plain.receiveBufferSize = 1 shl 20
-            plain.connect(InetSocketAddress(target.host, target.port), if (target.secure) 3000 else 1000)
+            plain.connect(InetSocketAddress(target.host, target.port), if (target.secure) 2000 else 1000)
             val s = if (target.secure) tls(plain) else plain
+            if (target.secure) serverFp?.let { hosts.updateAddr(it, target.host) }
             socket = s
             synchronized(writeLock) { out = DataOutputStream(BufferedOutputStream(s.getOutputStream())) }
             val fp = if (target.secure) serverFp else hosts.lastUsbFp
@@ -105,8 +106,9 @@ class Link(
             send(T_INFO, info.toString().toByteArray())
             thread(name = "ping") { pingLoop(s) }
             readLoop(DataInputStream(BufferedInputStream(s.getInputStream(), 1 shl 16))) { talked = true }
-        } catch (_: IOException) {
+        } catch (e: IOException) {
             // no host there, or the connection dropped
+            if (target.secure) android.util.Log.i("ScreenCasting", "${target.host}:${target.port}: ${e.message}")
         } finally {
             running = false
             try { socket?.close() } catch (_: IOException) {}

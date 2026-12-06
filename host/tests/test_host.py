@@ -73,9 +73,20 @@ class DisplayTest(unittest.TestCase):
         self.assertEqual(display.stream_size(1280, 800), (1280, 800))    # never upscaled
 
     def test_auto_scale(self):
-        self.assertEqual(display.auto_scale(1920, 2400, 395), 1.75)  # 6.4" phone
-        self.assertEqual(display.auto_scale(1920, 1920, 224), 1.25)  # 10" tablet
-        self.assertEqual(display.auto_scale(1920, 0, 0), 1.0)
+        self.assertEqual(display.auto_scale(1920, 2400, 1080, 409), 1.75)  # 6.4" phone
+        self.assertEqual(display.auto_scale(1336, 1340, 800, 190), 1.25)   # 8.7" tablet
+        self.assertEqual(display.auto_scale(1920, 1920, 1200, 224), 1.5)   # 10" tablet
+        self.assertEqual(display.auto_scale(1920, 0, 0, 0), 1.0)
+
+    def test_new_monitor_goes_right_of_everything(self):
+        outs = [
+            {"id": 1, "enabled": True, "pos": {"x": 0, "y": 0}, "size": {"width": 2560, "height": 1440}, "scale": 1},
+            {"id": 2, "enabled": True, "pos": {"x": 2560, "y": 185}, "size": {"width": 1920, "height": 1080}, "scale": 1},
+            {"id": 4, "enabled": True, "pos": {"x": 4480, "y": 185}, "size": {"width": 1920, "height": 864}, "scale": 1.75},
+            {"id": 5, "enabled": True, "pos": {"x": 4480, "y": 185}, "size": {"width": 1336, "height": 800}, "scale": 1},
+            {"id": 9, "enabled": False, "pos": {"x": 9000, "y": 0}, "size": {"width": 800, "height": 600}, "scale": 1},
+        ]
+        self.assertEqual(display.free_position(outs, 5), (4480 + round(1920 / 1.75), 0))
 
 
 class AdbTest(unittest.TestCase):
@@ -119,6 +130,34 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(P.parse_ping(struct.pack(">q", -5)), -5)
         raw = P.pong(1, 2, 3)
         self.assertEqual(struct.unpack(">qqq", raw[5:]), (1, 2, 3))
+
+
+class CastTest(unittest.TestCase):
+    def test_sources(self):
+        from screencasting import cast
+        self.assertEqual(cast.normalize("https://youtu.be/x"), "https://youtu.be/x")
+        self.assertTrue(cast.normalize("video.mp4").startswith("/"))
+        self.assertEqual(cast.ytdl_format(800), "bv*[height<=800]+ba/b[height<=800]/bv*+ba/b")
+
+    def test_dolphin_menu_lists_devices(self):
+        import os
+        from screencasting import desktop
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.environ.get("XDG_DATA_HOME")
+            os.environ["XDG_DATA_HOME"] = tmp
+            try:
+                desktop.write_service_menu([("id-1", "Tablet"), ("id-2", "Phone")])
+                f = desktop.service_menu_file()
+                text = f.read_text()
+                self.assertTrue(os.access(f, os.X_OK))  # KIO ignores non-executable menus
+            finally:
+                if old is None:
+                    del os.environ["XDG_DATA_HOME"]
+                else:
+                    os.environ["XDG_DATA_HOME"] = old
+        self.assertIn("Actions=castAny;cast0;cast1;", text)
+        self.assertIn("cast --device id-2 %F", text)
+        self.assertIn("Name=Tablet", text)
 
 
 if __name__ == "__main__":

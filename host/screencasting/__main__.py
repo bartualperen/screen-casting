@@ -15,7 +15,7 @@ from .config import Config  # noqa: E402
 from .controller import Controller  # noqa: E402
 
 HELP = ("commands: d <ms> video delay | a <ms> audio offset | b <kbps> bitrate | s sync test | "
-        "w send window | y/n answer a pairing request | q quit")
+        "w send window | c <file|url> cast | p pause | x stop | y/n answer a pairing request | q quit")
 _pending = []  # pairing answers waiting for y/n
 
 
@@ -36,6 +36,9 @@ def _console(ctl: Controller, loop: GLib.MainLoop):
                 case "y" | "n" if _pending: do(_pending.pop(0), p[0] == "y")
                 case "s": do(ctl.stop_sync_test if ctl.sync_test_running else ctl.start_sync_test)
                 case "w": do(ctl.send_active_window)
+                case "c": do(lambda: print(ctl.cast([line.split(None, 1)[1].strip()]), flush=True))
+                case "p": do(lambda: print(ctl.control("pause"), flush=True))
+                case "x": do(lambda: print(ctl.control("stop"), flush=True))
                 case "q": do(loop.quit)
                 case _: print(HELP, flush=True)
         except (IndexError, ValueError):
@@ -43,6 +46,9 @@ def _console(ctl: Controller, loop: GLib.MainLoop):
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] in ("cast", "pause", "stop", "next", "prev", "seek", "status"):
+        from .cli import main as cli_main
+        return cli_main(sys.argv[1:])
     ap = argparse.ArgumentParser(prog="screen-casting",
                                  description="Use an Android phone/tablet as a second screen; audio stays on this PC.")
     ap.add_argument("--no-tray", action="store_true", help="run without the tray icon (console commands)")
@@ -53,6 +59,9 @@ def main() -> int:
                         format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     Gst.init(None)
     ctl = Controller(Config.load(), sysmem=args.sysmem)
+    if not ctl.service.claim():
+        print("Screen Casting is already running.", file=sys.stderr)
+        return 1
 
     if not args.no_tray:
         from .tray import run

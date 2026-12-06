@@ -7,6 +7,7 @@ from gi.repository import GLib
 from . import display
 from . import protocol as P
 from .audio import SINK_PREFIX, DelaySink
+from .cast import CastPlayer
 from .encoder import Encoder
 from .i18n import _
 from .portal import VirtualMonitor
@@ -41,6 +42,7 @@ class DeviceSession:
         self.stats: dict = {}
         self.encoder = Encoder(self._on_frame, self._on_encoder_error, main_thread(self._on_size))
         self.sink = DelaySink(f"{SINK_PREFIX}_{index}", _("Screen Casting – {name} (delayed)", name=self.name))
+        self.cast = CastPlayer(self)
         self._teardown = None
         self._hello_timer = None
         self._fps_mark = (time.monotonic(), 0)
@@ -86,7 +88,8 @@ class DeviceSession:
         if scale > 0:
             return scale
         info = self.conn.info if self.conn else self.ctl.store.get(self.id).get("info", {})
-        return display.auto_scale(width, int(info.get("width", 0)), float(info.get("xdpi", 0)))
+        return display.auto_scale(width, int(info.get("width", 0)), int(info.get("height", 0)),
+                                  float(info.get("xdpi", 0)))
 
     def _configure_output(self):
         w, h = self.target_size()
@@ -180,6 +183,7 @@ class DeviceSession:
 
     def stop_stream(self):
         self._cancel_teardown()
+        self.cast.quit()
         self.encoder.stop()
         if self.monitor:
             self.monitor.on_closed = None

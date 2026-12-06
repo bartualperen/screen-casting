@@ -35,6 +35,16 @@ class Hosts(context: Context) {
         prefs.edit().putString("hosts", j.toString()).apply()
     }
 
+    /** Remembers where a paired computer answered on Wi-Fi, for when mDNS is quiet. */
+    @Synchronized
+    fun updateAddr(fp: String, addr: String) {
+        val j = JSONObject(prefs.getString("hosts", "{}")!!)
+        val h = j.optJSONObject(fp.lowercase()) ?: return
+        if (h.optString("addr") == addr) return
+        h.put("addr", addr)
+        prefs.edit().putString("hosts", j.toString()).apply()
+    }
+
     /** Fingerprint of the computer last seen over USB (its token is sent on the next USB connect). */
     var lastUsbFp: String?
         get() = prefs.getString("usb_fp", null)

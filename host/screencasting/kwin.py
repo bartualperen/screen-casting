@@ -1,4 +1,6 @@
-"""KWin integration: loads kwin_helper.js and receives its reports over D-Bus."""
+"""KWin integration: loads kwin_helper.js (reports arrive through HostService) and runs
+short one-off scripts that move windows onto a device's monitor."""
+import itertools
 import json
 import logging
 import os
@@ -9,18 +11,9 @@ from gi.repository import Gio, GLib
 
 log = logging.getLogger(__name__)
 
-BUS_NAME = "dev.screencasting.Host"
-OBJECT = "/dev/screencasting/Host"
 PLUGIN = "screen-casting-helper"
 SHORTCUT_ACTION = "ScreenCastingToggle"
-
-_XML = """
-<node>
-  <interface name="dev.screencasting.Host">
-    <method name="WindowsOnDevices"><arg type="s" name="json" direction="in"/></method>
-  </interface>
-</node>
-"""
+_counter = itertools.count(1)
 
 
 def _kwin(bus, method, args, reply="(i)"):
@@ -46,35 +39,36 @@ def _load_script(bus, source: str, plugin: str) -> bool:
         os.unlink(path)
 
 
+def _unload(bus, plugin: str):
+    try:
+        _kwin(bus, "unloadScript", GLib.Variant("(s)", (plugin,)), "(b)")
+    except GLib.Error:
+        pass
+    return False
+
+
 class KWinBridge:
-    def __init__(self, on_report, shortcut: str):
+    def __init__(self, service, on_report, shortcut: str):
         """on_report([{"x", "y", "pids": [...]}, ...]) - one entry per device monitor."""
+        self.service = service
         self.on_report = on_report
         self.shortcut = shortcut
-        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        self._reg = None
-        self._own = None
+        self.bus = service.bus
         self.available = False
+        service.handle("WindowsOnDevices", self._on_windows)
 
     def start(self):
-        self._own = Gio.bus_own_name_on_connection(self.bus, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
-                                                   None, None)
-        iface = Gio.DBusNodeInfo.new_for_xml(_XML).interfaces[0]
-        self._reg = self.bus.register_object(OBJECT, iface, self._on_call, None, None)
         js = resources.files(__package__).joinpath("kwin_helper.js").read_text()
         self.available = _load_script(self.bus, js.replace("%SHORTCUT%", self.shortcut), PLUGIN)
 
     def stop(self):
+        _unload(self.bus, PLUGIN)
+
+    def _on_windows(self, raw: str):
         try:
-            _kwin(self.bus, "unloadScript", GLib.Variant("(s)", (PLUGIN,)), "(b)")
-        except GLib.Error:
-            pass
-        if self._reg:
-            self.bus.unregister_object(self._reg)
-            self._reg = None
-        if self._own:
-            Gio.bus_unown_name(self._own)
-            self._own = None
+            self.on_report(json.loads(raw))
+        except ValueError:
+            log.warning("bad report from KWin helper")
 
     def toggle_active_window(self):
         """Same as pressing the shortcut."""
@@ -86,31 +80,22 @@ class KWinBridge:
         except GLib.Error as e:
             log.warning("could not invoke shortcut: %s", e.message)
 
-    def move_to_device(self, caption: str, x: int, y: int):
-        """Moves the window whose caption contains `caption` to the monitor at (x, y), fullscreen."""
+    def place(self, caption: str, x: int, y: int, wait_ms: int = 10000):
+        """Moves windows whose caption contains `caption` to the monitor at (x, y), full screen -
+        also ones that appear (or get that caption) within wait_ms."""
         js = """
-const out = workspace.screens.find(o => o.geometry.x === %d && o.geometry.y === %d);
-for (const w of workspace.windowList()) {
-  if (out && w.normalWindow && w.caption.indexOf(%s) >= 0) {
-    w.fullScreen = false; workspace.sendClientToScreen(w, out); w.fullScreen = true;
-  }
+const MARK = %s, X = %d, Y = %d;
+const done = new Set();
+function place(w) {
+  const out = workspace.screens.find(o => o.geometry.x === X && o.geometry.y === Y);
+  const id = w.internalId.toString();
+  if (!out || done.has(id) || !w.normalWindow || w.caption.indexOf(MARK) < 0) return;
+  done.add(id);
+  w.fullScreen = false; workspace.sendClientToScreen(w, out); w.fullScreen = true;
 }
-""" % (int(x), int(y), _js_string(caption))
-        plugin = "screen-casting-move"
+for (const w of workspace.windowList()) place(w);
+workspace.windowAdded.connect(w => { place(w); w.captionChanged.connect(() => place(w)); });
+""" % (json.dumps(caption), int(x), int(y))
+        plugin = f"screen-casting-place-{next(_counter)}"
         if _load_script(self.bus, js, plugin):
-            GLib.timeout_add(1000, lambda: (_kwin(self.bus, "unloadScript",
-                                                  GLib.Variant("(s)", (plugin,)), "(b)"), False)[1])
-
-    def _on_call(self, _conn, _sender, _path, _iface, method, params, invocation):
-        if method == "WindowsOnDevices":
-            invocation.return_value(None)
-            try:
-                self.on_report(json.loads(params.unpack()[0]))
-            except ValueError:
-                log.warning("bad report from KWin helper")
-        else:
-            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
-
-
-def _js_string(s: str) -> str:
-    return json.dumps(s)
+            GLib.timeout_add(wait_ms, _unload, self.bus, plugin)

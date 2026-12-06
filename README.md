@@ -16,8 +16,11 @@ apps on the device by the same *D*. Picture and sound stay in sync on separate d
 
 ## Status
 
-Phase 2 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
-device sized to its screen, several devices at once. KDE Plasma 6 (Wayland) only.
+Phase 3 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
+device sized to its screen, several devices at once, and casting: send a file or a link to a
+device from Dolphin, the tray or the command line. KDE Plasma 6 (Wayland) only.
+
+Tested with a Redmi Note 11 (Android 13) and a Galaxy Tab A7 Lite (Android 14).
 
 Measured on a Redmi Note 11 (1080p60, 12 Mbps):
 
@@ -41,10 +44,12 @@ Measured on a Redmi Note 11 (1080p60, 12 Mbps):
 - Python 3.10+, PyGObject, GStreamer 1.24+ (`pipewiresrc`, `vapostproc`, `vah264enc`), PyQt6
 - `openssl` (TLS identity), `avahi-daemon` for Wi-Fi discovery (optional)
 - `adb` for USB plug-and-play (optional), `ffmpeg`/`ffplay` for the sync test (optional)
+- `mpv` for casting; links (YouTube etc.) need a **recent** `yt-dlp` — distribution packages
+  are often too old for YouTube (`pipx install yt-dlp` keeps it current)
 
 ```bash
 sudo apt install python3-gi gir1.2-gstreamer-1.0 python3-pyqt6 gstreamer1.0-pipewire \
-  gstreamer1.0-plugins-bad gstreamer1.0-plugins-good pipewire-bin pulseaudio-utils adb ffmpeg
+  gstreamer1.0-plugins-bad gstreamer1.0-plugins-good pipewire-bin pulseaudio-utils adb ffmpeg mpv
 ```
 
 **Device**: Android 6.0+ with a hardware H.264 decoder.
@@ -78,6 +83,19 @@ On Xiaomi/HyperOS enable *Developer options → Install via USB* first.
 Wi-Fi by itself (it finds the computer with mDNS). Otherwise tap *Pair with …* on the device;
 both screens show a 6-digit code — allow on the PC if they match. With several devices, each
 gets its own monitor and delayed output, and the shortcut cycles PC → device 1 → device 2 → PC.
+
+**Cast** a file or a link instead of moving a window: right-click media in Dolphin →
+*Cast to device*, or *Cast link from clipboard* / *Cast file…* in the tray, or
+
+```bash
+screen-casting cast movie.mkv                      # the device you cast to last / the newest one
+screen-casting cast --device tab "https://youtu.be/…"
+screen-casting cast --append next.mkv              # queue
+screen-casting pause | stop | next | prev | seek -10 | status
+```
+
+It plays in mpv, full screen on that device, with its sound on the device's delayed output.
+Links are limited to the device's screen height (e.g. 800p on an 800-pixel tablet).
 
 **Calibrate once**: *Settings → Sync test* shows a flash with a beep on the device. If the beep
 comes first, raise *Audio offset*; if it comes late, lower it. Changes apply live.
@@ -115,7 +133,9 @@ and scale can be overridden per device (`devices.json`, or pick the device in th
   streams it with GStreamer (`pipewiresrc → vapostproc → vah264enc`, CBR, no B-frames);
   `server.py` (asyncio) sends access units with their capture timestamps — plain TCP on
   localhost:27183 for USB, TLS on :27184 for Wi-Fi — and answers clock-sync pings;
-  `security.py` keeps the TLS identity and paired devices, `mdns.py` announces the service; `audio.py` runs a PipeWire filter-chain `delay` (changed live with
+  `security.py` keeps the TLS identity and paired devices, `mdns.py` announces the service;
+  `cast.py` runs one mpv per device (JSON IPC), `service.py` is the app's D-Bus API used by
+  the KWin script and by `cli.py` (`screen-casting cast …`, Dolphin's service menu); `audio.py` runs a PipeWire filter-chain `delay` (changed live with
   `pw-cli set-param`) and routes streams by `target.object` metadata; `kwin_helper.js` reports
   which windows are on the device and provides the shortcut; `adb.py` does `adb reverse` and
   starts the app when a device is plugged in.
@@ -150,7 +170,7 @@ Protocol: `[type u8][length u32][payload]`, see `host/screencasting/protocol.py`
 ## Roadmap
 
 - ~~Phase 2~~: Wi-Fi (TLS, pairing, mDNS), per-device monitor size/scale, multiple devices.
-- **Phase 3**: casting mode — "send to device" for files/URLs (mpv + yt-dlp), Dolphin service menu.
+- ~~Phase 3~~: casting — files and links (mpv + yt-dlp), Dolphin menu, tray and CLI controls.
 - **Phase 4**: remote mode — now playing (MPRIS), volume, touch as mouse.
 - **Phase 5**: polish, packaging, release builds.
 
@@ -162,7 +182,9 @@ sesini aynı *D* kadar geciktirir; görüntü ve ses senkron kalır. Kurulum: `.
 Android uygulaması için `android/` klasöründe `./gradlew assembleDebug`. Kısayol: **Meta+Shift+C**
 etkin pencereyi cihaza gönderir/geri alır. Senkron ayarı: *Ayarlar → Senkron testi*. Wi-Fi: bir kez
 USB ile bağlanan cihaz sonra Wi-Fi'dan kendiliğinden bağlanır; yeni cihazda iki ekrandaki 6 haneli
-kodu karşılaştırıp bilgisayarda onaylarsın. Birden fazla cihaz desteklenir.
+kodu karşılaştırıp bilgisayarda onaylarsın. Birden fazla cihaz desteklenir. Yayın: Dolphin'de
+sağ tık → *Cihaza yayınla*, tepsiden *Panodaki bağlantıyı yayınla* ya da
+`screen-casting cast dosya.mkv`; oynatma cihazda tam ekran, ses bilgisayarda senkron.
 
 ## License
 

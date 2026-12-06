@@ -48,6 +48,7 @@ fi
 command -v adb >/dev/null || echo "note: adb not found - USB plug-and-play disabled (sudo apt install adb)"
 systemctl is-active --quiet avahi-daemon 2>/dev/null || echo "note: avahi-daemon not running - devices cannot find this PC on Wi-Fi by themselves"
 command -v ffplay >/dev/null || echo "note: ffplay not found - the sync test needs ffmpeg"
+command -v mpv >/dev/null || echo "note: mpv not found - casting files/links needs it (sudo apt install mpv)"
 
 mkdir -p "$PREFIX" "$BIN" "$DATA/applications"
 rm -rf "$PREFIX/screencasting"

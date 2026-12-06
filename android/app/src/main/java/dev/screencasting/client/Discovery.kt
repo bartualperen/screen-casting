@@ -60,8 +60,10 @@ class Discovery(context: Context, private val onChange: () -> Unit) {
         nsd.resolveService(info, object : NsdManager.ResolveListener {
             override fun onResolveFailed(si: NsdServiceInfo, errorCode: Int) = next()
             override fun onServiceResolved(si: NsdServiceInfo) {
-                @Suppress("DEPRECATION")
-                val addr = si.host?.hostAddress
+                // prefer IPv4: link-local IPv6 needs a scope and is often filtered
+                val all = if (android.os.Build.VERSION.SDK_INT >= 34) si.hostAddresses
+                else @Suppress("DEPRECATION") listOfNotNull(si.host)
+                val addr = (all.firstOrNull { it is java.net.Inet4Address } ?: all.firstOrNull())?.hostAddress
                 if (addr != null) {
                     val attrs = si.attributes
                     found[si.serviceName] = Found(

@@ -102,16 +102,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
     /** USB first (cheap to try: fails at once without `adb reverse`), then a paired computer
      *  found on Wi-Fi, then a computer the user picked for pairing. */
     private fun connectorLoop() {
+        var idle = 0
         while (running) {
-            if (session(Link.Target("127.0.0.1", USB_PORT, secure = false))) continue
+            if (session(Link.Target("127.0.0.1", USB_PORT, secure = false))) { idle = 0; continue }
             val req = pairRequest.getAndSet(null)
             val paired = discovery.current().firstNotNullOfOrNull { f -> hosts.byPrefix(f.fpPrefix)?.let { f to it } }
-            when {
+            // mDNS can stay silent after the computer restarts: also try where paired computers last answered
+            val remembered = if (idle % 3 == 2) hosts.all().filter { it.lastAddr != null } else emptyList()
+            val talked = when {
                 req != null -> session(Link.Target(req.host, req.port, secure = true))
                 paired != null -> session(Link.Target(paired.first.host, paired.first.port, true, paired.second.fp))
                 manualHost != null -> session(Link.Target(manualHost!!, 27184, true,
                     hosts.all().firstOrNull { it.lastAddr == manualHost }?.fp))
-                else -> Thread.sleep(1000)
+                remembered.isNotEmpty() -> remembered.any { session(Link.Target(it.lastAddr!!, it.port, true, it.fp)) }
+                else -> { Thread.sleep(1000); false }
+            }
+            idle = if (talked) 0 else idle + 1
+            if (idle > 0 && idle % 30 == 0) {  // restart discovery now and then; NSD results go stale
+                discovery.stop()
+                discovery.start()
             }
         }
     }

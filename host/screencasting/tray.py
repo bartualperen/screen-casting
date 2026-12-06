@@ -4,8 +4,8 @@ import signal
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                             QFormLayout, QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton,
-                             QSlider, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget)
+                             QFileDialog, QFormLayout, QHBoxLayout, QLabel, QMenu, QMessageBox,
+                             QPushButton, QSlider, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import audio, desktop
 from .controller import Controller
@@ -240,23 +240,66 @@ class Tray:
     def _build_menu(self):
         m = self.menu
         m.clear()
+        streaming = [s for s in self.ctl.sessions.values() if s.state == "streaming" and s.conn]
         if self.ctl.sessions:
             for s in self.ctl.sessions.values():
                 a = QAction(s.status_text(), m)
                 a.setEnabled(False)
                 m.addAction(a)
+                if s.cast.active:
+                    self._add_player(m, s)
         else:
             a = QAction(_("Waiting for a device"), m)
             a.setEnabled(False)
             m.addAction(a)
         if self.ctl.can_retry:
             m.addAction(_("Start virtual monitor")).triggered.connect(self.ctl.retry)
+        if streaming:
+            m.addSeparator()
+            self._add_cast_entry(m, _("Cast link from clipboard"), streaming, self._cast_clipboard)
+            self._add_cast_entry(m, _("Cast file…"), streaming, self._cast_file)
         m.addSeparator()
         m.addAction(f"{_('Send active window to device')}\t{self.ctl.cfg.shortcut}").triggered.connect(
             self.ctl.send_active_window)
         m.addAction(_("Settings…")).triggered.connect(self.show_settings)
         m.addSeparator()
         m.addAction(_("Quit")).triggered.connect(QApplication.quit)
+
+    def _add_player(self, m, s):
+        title = s.cast.title or "…"
+        sub = m.addMenu(("⏸ " if s.cast.paused else "▶ ") + (title if len(title) < 48 else title[:45] + "…"))
+        sub.addAction(_("Play / pause")).triggered.connect(lambda: s.cast.control("pause"))
+        sub.addAction(_("Back 10 s")).triggered.connect(lambda: s.cast.control("seek", -10))
+        sub.addAction(_("Forward 30 s")).triggered.connect(lambda: s.cast.control("seek", 30))
+        sub.addAction(_("Next")).triggered.connect(lambda: s.cast.control("next"))
+        sub.addAction(_("Stop")).triggered.connect(lambda: s.cast.control("stop"))
+
+    @staticmethod
+    def _add_cast_entry(m, label, sessions, fn):
+        if len(sessions) == 1:
+            m.addAction(label).triggered.connect(lambda: fn(sessions[0].id))
+            return
+        sub = m.addMenu(label)
+        for s in sessions:
+            sub.addAction(s.name).triggered.connect(lambda _c=False, sid=s.id: fn(sid))
+
+    def _cast_clipboard(self, device_id):
+        text = (QApplication.clipboard().text() or "").strip()
+        if "://" not in text:
+            self.icon.showMessage("Screen Casting", _("The clipboard has no link."), QIcon(desktop.icon_path()))
+            return
+        self._report(self.ctl.cast([text.split()[0]], device_id))
+
+    def _cast_file(self, device_id):
+        files, _f = QFileDialog.getOpenFileNames(None, _("Cast file…"), "",
+                                                 _("Media") + " (*.mp4 *.mkv *.webm *.avi *.mov *.mp3 *.flac "
+                                                 "*.ogg *.m4a *.wav *.jpg *.jpeg *.png);;* (*)")
+        if files:
+            self._report(self.ctl.cast(files, device_id))
+
+    def _report(self, result):
+        if result != "ok":
+            self.icon.showMessage("Screen Casting", result, QIcon(desktop.icon_path()))
 
     def _activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:

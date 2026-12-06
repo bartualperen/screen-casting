@@ -56,3 +56,36 @@ def set_autostart(on: bool) -> None:
         f.write_text(desktop_entry(autostart=True))
     else:
         f.unlink(missing_ok=True)
+
+
+def service_menu_file() -> Path:
+    data = Path(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"))
+    return data / "kio" / "servicemenus" / f"{APP_ID}.desktop"
+
+
+def write_service_menu(devices: list[tuple[str, str]]) -> None:
+    """Dolphin's right-click "Cast to device" submenu: one entry per paired device."""
+    exe = launch_command()
+    actions = ["castAny"] + [f"cast{i}" for i in range(len(devices))]
+    lines = [
+        "[Desktop Entry]",
+        "Type=Service",
+        "MimeType=video/*;audio/*;image/*;",
+        f"Actions={';'.join(actions)};",
+        "X-KDE-Submenu=Cast to device",
+        "X-KDE-Submenu[tr]=Cihaza yayınla",
+        f"Icon={icon_path()}",
+        "",
+        "[Desktop Action castAny]",
+        "Name=Connected device",
+        "Name[tr]=Bağlı cihaz",
+        f"Icon={icon_path()}",
+        f"Exec={exe} cast %F",
+    ]
+    for i, (device_id, name) in enumerate(devices):
+        lines += ["", f"[Desktop Action cast{i}]", f"Name={name}", f"Icon={icon_path()}",
+                  f"Exec={exe} cast --device {device_id} %F"]
+    f = service_menu_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("\n".join(lines) + "\n")
+    f.chmod(0o755)  # KIO only loads executable service menus from the home directory

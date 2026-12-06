@@ -57,6 +57,17 @@ _TR = {
     "Forget device": "Cihazı unut",
     "Allow devices over Wi-Fi (restart needed)": "Wi-Fi üzerinden cihazlara izin ver (yeniden başlatma gerekir)",
     "Devices": "Cihazlar",
+    "Cast link from clipboard": "Panodaki bağlantıyı yayınla",
+    "Cast file…": "Dosya yayınla…",
+    "The clipboard has no link.": "Panoda bağlantı yok.",
+    "Media": "Medya",
+    "Play / pause": "Oynat / duraklat",
+    "Back 10 s": "10 sn geri",
+    "Forward 30 s": "30 sn ileri",
+    "Next": "Sonraki",
+    "Stop": "Durdur",
+    "Could not play it on {name}: {err}. Links may need a newer yt-dlp; details in {log}.":
+        "{name} üzerinde oynatılamadı: {err}. Bağlantılar için daha yeni bir yt-dlp gerekebilir; ayrıntılar: {log}.",
 }
 
 
