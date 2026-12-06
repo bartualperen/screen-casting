@@ -42,6 +42,7 @@ class VideoPlayer(
     private val cbThread = HandlerThread("codec-cb", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     private val cbHandler = Handler(cbThread.looper)
     private val fedAt = HashMap<Long, Long>()
+    private val lifecycle = Any()  // configure() vs release(): only one codec may own the surface
     @Volatile private var feedMarginNs = 25_000_000L
 
     // stats for the current 1 s window
@@ -74,7 +75,7 @@ class VideoPlayer(
         while (running) {
             val f = frames.pollFirst(100, TimeUnit.MILLISECONDS) ?: continue
             if (needKey && !f.key) continue
-            if (codec == null && !configure(f)) continue
+            if (codec == null && !configureSafely(f)) continue
             needKey = false
             val d = delayMs
             if (d > 0 && link.synced) {
@@ -102,6 +103,18 @@ class VideoPlayer(
             } catch (e: IllegalStateException) {
                 Log.e(tag, "queueInputBuffer", e)
             }
+        }
+    }
+
+    private fun configureSafely(first: Link.Frame): Boolean = synchronized(lifecycle) {
+        if (!running) return false
+        try {
+            configure(first)
+        } catch (e: Exception) {  // e.g. the surface is still held by a previous decoder
+            Log.e(tag, "decoder setup failed, retrying on the next keyframe", e)
+            codec?.let { try { it.release() } catch (_: Exception) {} }
+            codec = null
+            false
         }
     }
 
@@ -211,12 +224,14 @@ class VideoPlayer(
     fun release() {
         running = false
         feeder.interrupt()
-        try {
-            codec?.stop()
-            codec?.release()
-        } catch (_: Exception) {
+        synchronized(lifecycle) {
+            try {
+                codec?.stop()
+                codec?.release()
+            } catch (_: Exception) {
+            }
+            codec = null
         }
-        codec = null
         cbThread.quitSafely()
     }
 

@@ -18,11 +18,13 @@ def now_ns() -> int:
 
 
 class Encoder:
-    def __init__(self, on_frame, on_error):
-        """on_frame(data: bytes, capture_ns: int, key: bool) runs on a streaming thread.
-        on_error(message: str) runs on the main loop."""
+    def __init__(self, on_frame, on_error, on_size=None):
+        """on_frame(data: bytes, capture_ns: int, key: bool) and on_size(w, h) run on a
+        streaming thread; on_error(message: str) runs on the main loop."""
         self.on_frame = on_frame
         self.on_error = on_error
+        self.on_size = on_size
+        self.size = None
         self.pipeline = None
         self._src_times = {}
         self._fifo = collections.deque()
@@ -75,6 +77,7 @@ class Encoder:
             self.pipeline = None
         self._src_times.clear()
         self._fifo.clear()
+        self.size = None
 
     @property
     def running(self) -> bool:
@@ -102,7 +105,15 @@ class Encoder:
         return Gst.PadProbeReturn.OK
 
     def _on_sample(self, sink):
-        buf = sink.emit("pull-sample").get_buffer()
+        sample = sink.emit("pull-sample")
+        buf = sample.get_buffer()
+        st = sample.get_caps().get_structure(0)
+        size = (st.get_value("width"), st.get_value("height"))
+        if size != self.size:
+            self.size = size
+            log.info("stream size %dx%d", *size)
+            if self.on_size:
+                self.on_size(*size)
         t = now_ns()
         cap = self._fifo.popleft() if self._fifo else t
         self.encode_ms.append((t - cap) / 1e6)

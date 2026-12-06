@@ -24,7 +24,7 @@ missing=()
 check_py() { python3 -c "$1" 2>/dev/null || missing+=("$2"); }
 check_py "import gi; gi.require_version('Gst','1.0'); from gi.repository import Gst" "python3-gi + gir1.2-gstreamer-1.0"
 check_py "import PyQt6.QtWidgets" "python3-pyqt6"
-for cmd in pipewire pw-cli pw-dump pw-metadata pactl; do
+for cmd in pipewire pw-cli pw-dump pw-metadata pactl openssl kscreen-doctor; do
   command -v "$cmd" >/dev/null || missing+=("$cmd")
 done
 python3 - <<'EOF' || missing+=("GStreamer plugins: gstreamer1.0-pipewire, gstreamer1.0-plugins-bad (va), gstreamer1.0-plugins-good")
@@ -46,6 +46,7 @@ if ((${#missing[@]})); then
   exit 1
 fi
 command -v adb >/dev/null || echo "note: adb not found - USB plug-and-play disabled (sudo apt install adb)"
+systemctl is-active --quiet avahi-daemon 2>/dev/null || echo "note: avahi-daemon not running - devices cannot find this PC on Wi-Fi by themselves"
 command -v ffplay >/dev/null || echo "note: ffplay not found - the sync test needs ffmpeg"
 
 mkdir -p "$PREFIX" "$BIN" "$DATA/applications"

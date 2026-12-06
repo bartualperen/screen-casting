@@ -1,4 +1,5 @@
 """KWin integration: loads kwin_helper.js and receives its reports over D-Bus."""
+import json
 import logging
 import os
 import tempfile
@@ -16,7 +17,7 @@ SHORTCUT_ACTION = "ScreenCastingToggle"
 _XML = """
 <node>
   <interface name="dev.screencasting.Host">
-    <method name="WindowsOnDevice"><arg type="s" name="pids" direction="in"/></method>
+    <method name="WindowsOnDevices"><arg type="s" name="json" direction="in"/></method>
   </interface>
 </node>
 """
@@ -46,8 +47,9 @@ def _load_script(bus, source: str, plugin: str) -> bool:
 
 
 class KWinBridge:
-    def __init__(self, on_device_pids, shortcut: str):
-        self.on_device_pids = on_device_pids
+    def __init__(self, on_report, shortcut: str):
+        """on_report([{"x", "y", "pids": [...]}, ...]) - one entry per device monitor."""
+        self.on_report = on_report
         self.shortcut = shortcut
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         self._reg = None
@@ -84,31 +86,31 @@ class KWinBridge:
         except GLib.Error as e:
             log.warning("could not invoke shortcut: %s", e.message)
 
-    def move_to_device(self, caption: str):
-        """Moves the window whose caption contains `caption` to the device, fullscreen."""
+    def move_to_device(self, caption: str, x: int, y: int):
+        """Moves the window whose caption contains `caption` to the monitor at (x, y), fullscreen."""
         js = """
-const out = workspace.screens.find(o => o.name.startsWith("Virtual-virtual-xdp-kde"));
+const out = workspace.screens.find(o => o.geometry.x === %d && o.geometry.y === %d);
 for (const w of workspace.windowList()) {
   if (out && w.normalWindow && w.caption.indexOf(%s) >= 0) {
     w.fullScreen = false; workspace.sendClientToScreen(w, out); w.fullScreen = true;
   }
 }
-""" % _js_string(caption)
+""" % (int(x), int(y), _js_string(caption))
         plugin = "screen-casting-move"
         if _load_script(self.bus, js, plugin):
             GLib.timeout_add(1000, lambda: (_kwin(self.bus, "unloadScript",
                                                   GLib.Variant("(s)", (plugin,)), "(b)"), False)[1])
 
     def _on_call(self, _conn, _sender, _path, _iface, method, params, invocation):
-        if method == "WindowsOnDevice":
-            raw = params.unpack()[0]
-            pids = {int(p) for p in raw.split(",") if p.strip().isdigit()}
+        if method == "WindowsOnDevices":
             invocation.return_value(None)
-            self.on_device_pids(pids)
+            try:
+                self.on_report(json.loads(params.unpack()[0]))
+            except ValueError:
+                log.warning("bad report from KWin helper")
         else:
             invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
 
 
 def _js_string(s: str) -> str:
-    import json
     return json.dumps(s)

@@ -14,7 +14,9 @@ from gi.repository import GLib, Gst  # noqa: E402
 from .config import Config  # noqa: E402
 from .controller import Controller  # noqa: E402
 
-HELP = "commands: d <ms> video delay | a <ms> audio offset | b <kbps> bitrate | s sync test | w send window | q quit"
+HELP = ("commands: d <ms> video delay | a <ms> audio offset | b <kbps> bitrate | s sync test | "
+        "w send window | y/n answer a pairing request | q quit")
+_pending = []  # pairing answers waiting for y/n
 
 
 def _console(ctl: Controller, loop: GLib.MainLoop):
@@ -28,9 +30,10 @@ def _console(ctl: Controller, loop: GLib.MainLoop):
             GLib.idle_add(lambda: (fn(*a), False)[1])
         try:
             match p[0]:
-                case "d": do(ctl.set_video_delay, int(p[1]))
-                case "a": do(ctl.set_audio_offset, int(p[1]))
-                case "b": do(ctl.set_bitrate, int(p[1]))
+                case "d": do(ctl.set_setting, None, "video_delay_ms", int(p[1]))
+                case "a": do(ctl.set_setting, None, "audio_offset_ms", int(p[1]))
+                case "b": do(ctl.set_setting, None, "bitrate_kbps", int(p[1]))
+                case "y" | "n" if _pending: do(_pending.pop(0), p[0] == "y")
                 case "s": do(ctl.stop_sync_test if ctl.sync_test_running else ctl.start_sync_test)
                 case "w": do(ctl.send_active_window)
                 case "q": do(loop.quit)
@@ -59,12 +62,21 @@ def main() -> int:
     for sig in (signal.SIGINT, signal.SIGTERM):  # handled at the next Python tick (status timer)
         signal.signal(sig, lambda *_: GLib.idle_add(loop.quit))
 
+    def pair_prompt(name, code, answer):
+        _pending.append(answer)
+        print(f"PAIRING REQUEST from {name}: code {code[:3]} {code[3:]} - type y to allow, n to deny", flush=True)
+    ctl.pair_prompt = pair_prompt
+
     def status():
-        s = ctl.stats
-        if s:
-            logging.info("%s | %s/%s fps | enc %.1f | net %.1f | dec %.1f | screen %.1f ms (p95 %.1f, target %d) | late %s",
-                         ctl.status_text(), s.get("fps"), s.get("src_fps"), s.get("enc", 0), s.get("net", 0), s.get("dec", 0),
-                         s.get("e2e", 0), s.get("e2e95", 0), ctl.cfg.video_delay_ms, s.get("late"))
+        for sess in ctl.sessions.values():
+            s = sess.stats
+            if s:
+                logging.info("%s [%s] %s/%s fps | enc %.1f | net %.1f | dec %.1f | screen %.1f ms "
+                             "(p95 %.1f, target %s) | late %s | dropped %s",
+                             sess.name, sess.conn.transport_name if sess.conn else "-", s.get("fps"),
+                             s.get("src_fps"), s.get("enc", 0), s.get("net", 0), s.get("dec", 0),
+                             s.get("e2e", 0), s.get("e2e95", 0), sess.video_delay_ms,
+                             s.get("late"), s.get("dropped"))
         return True
     GLib.timeout_add_seconds(2, status)
     ctl.start()

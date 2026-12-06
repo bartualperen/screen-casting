@@ -1,25 +1,23 @@
-"""PipeWire side: a delayed output for the device's apps, and routing streams to it.
+"""PipeWire side: one delayed output per device, and routing app audio to it.
 
-The delayed output is a filter-chain with PipeWire's builtin ``delay`` plugin,
-run in its own ``pipewire -c`` process so it lives and dies with this app. Its
-delay is changed live with ``pw-cli set-param`` (no audio gap).
+Each delayed output is a filter-chain with PipeWire's builtin ``delay`` plugin,
+run in its own ``pipewire -c`` process so it lives and dies with the device's
+session. Its delay is changed live with ``pw-cli set-param`` (no audio gap).
 
 Streams are routed by setting/removing the ``target.object`` metadata of the
-stream node (the same thing pavucontrol does), so removing it hands the stream
-back to WirePlumber's normal default-output routing.
+stream node (what pavucontrol does), so removing it hands the stream back to
+WirePlumber's normal default-output routing.
 """
 import json
 import logging
 import os
 import subprocess
 import tempfile
-
-from .i18n import _
+import threading
 
 log = logging.getLogger(__name__)
 
-SINK_NAME = "screencasting_delay"
-OUT_NAME = "screencasting_delay_out"
+SINK_PREFIX = "screencasting_delay"
 _ENV = {**os.environ, "LC_ALL": "C"}  # pw-cli prints localized decimals otherwise
 
 _CONF = """\
@@ -51,7 +49,7 @@ context.modules = [
           audio.position = [ FL FR ]
         }}
         playback.props = {{
-          node.name = "{out}"
+          node.name = "{sink}_out"
           node.passive = true
           audio.position = [ FL FR ]
           {target}
@@ -82,17 +80,29 @@ def node_id(name: str) -> int | None:
 
 
 def list_sinks() -> list[tuple[str, str]]:
-    """(node.name, description) of hardware/virtual sinks, excluding our own."""
+    """(node.name, description) of real/virtual sinks, excluding our own."""
     out = []
     for o in pw_nodes():
         p = o.get("info", {}).get("props", {})
-        if p.get("media.class") == "Audio/Sink" and p.get("node.name") != SINK_NAME:
-            out.append((p.get("node.name", ""), p.get("node.description") or p.get("node.name", "")))
+        name = p.get("node.name", "")
+        if p.get("media.class") == "Audio/Sink" and not name.startswith(SINK_PREFIX):
+            out.append((name, p.get("node.description") or name))
     return out
 
 
+def set_stream_target(node: int, target: str | None) -> bool:
+    args = ["pw-metadata", str(node), "target.object", target] if target \
+        else ["pw-metadata", "-d", str(node), "target.object"]
+    try:
+        return _run(args).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 class DelaySink:
-    def __init__(self):
+    def __init__(self, name: str, description: str):
+        self.name = name
+        self.description = description
         self.proc = None
         self._conf = None
         self._id = None
@@ -106,24 +116,23 @@ class DelaySink:
     def start(self, delay_ms: int, target: str = ""):
         self.stop()
         self.delay_ms, self.target = delay_ms, target
-        conf = _CONF.format(
-            desc=_("Screen Casting (delayed)"), sec=delay_ms / 1000, sink=SINK_NAME, out=OUT_NAME,
-            target=f'target.object = "{target}"' if target else "")
+        conf = _CONF.format(desc=self.description.replace('"', "'"), sec=delay_ms / 1000, sink=self.name,
+                            target=f'target.object = "{target}"' if target else "")
         fd, self._conf = tempfile.mkstemp(prefix="screen-casting-", suffix=".conf")
         with os.fdopen(fd, "w") as f:
             f.write(conf)
         self.proc = subprocess.Popen(["pipewire", "-c", self._conf],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self._id = None
-        log.info("delayed output started (%d ms, target %s)", delay_ms, target or "default")
+        log.info("%s started (%d ms, target %s)", self.name, delay_ms, target or "default")
 
     def set_delay(self, delay_ms: int) -> bool:
-        """Changes the delay live. Takes effect immediately while audio flows."""
+        """Changes the delay live (also while idle; applied when audio flows)."""
         self.delay_ms = delay_ms
         if not self.running:
             return False
         if self._id is None:
-            self._id = node_id(SINK_NAME)
+            self._id = node_id(self.name)
         if self._id is None:
             return False
         sec = max(0.0, delay_ms / 1000)
@@ -140,11 +149,10 @@ class DelaySink:
     def set_target(self, target: str):
         """Where the delayed audio goes ("" = default output). Live, via metadata."""
         self.target = target
-        if not self.running:
-            return
-        out = node_id(OUT_NAME)
-        if out is not None:
-            set_stream_target(out, target or None)
+        if self.running:
+            out = node_id(f"{self.name}_out")
+            if out is not None:
+                set_stream_target(out, target or None)
 
     def stop(self):
         if self.proc:
@@ -162,15 +170,6 @@ class DelaySink:
             self._conf = None
 
 
-def set_stream_target(node: int, target: str | None) -> bool:
-    args = ["pw-metadata", str(node), "target.object", target] if target \
-        else ["pw-metadata", "-d", str(node), "target.object"]
-    try:
-        return _run(args).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
 # -- routing ------------------------------------------------------------------
 def parent_pid(pid: int) -> int | None:
     try:
@@ -181,34 +180,36 @@ def parent_pid(pid: int) -> int | None:
         return None
 
 
-def belongs_to(pid: int, owners: set[int], parent=parent_pid) -> bool:
-    """True if pid or one of its ancestors is in owners (browsers play audio from child processes)."""
+def owner_sink(pid: int, owners: dict[int, str], parent=parent_pid) -> str | None:
+    """Sink of the first process in pid's ancestry that owns a window on a device
+    (browsers play audio from child processes)."""
     seen = 0
     while pid and pid > 1 and seen < 64:
         if pid in owners:
-            return True
+            return owners[pid]
         pid = parent(pid)
         seen += 1
-    return False
+    return None
 
 
-def plan_routes(streams: list[dict], device_pids: set[int], routed: set[int], parent=parent_pid):
+def plan_routes(streams: list[dict], owners: dict[int, str], routed: dict[int, str],
+                parent=parent_pid) -> list[tuple[int, str | None]]:
     """Decide which playback streams to move.
 
     streams: [{"id": node id, "pid": app pid, "name": node.name}]
-    routed:  node ids we moved earlier (we never touch streams the user moved).
-    Returns (to_device, to_default) lists of node ids.
+    owners:  window-owner pid -> sink of the device its window is on
+    routed:  node id -> sink we moved it to (streams the user moved are never touched)
+    Returns [(node id, sink or None for "back to default")].
     """
-    to_device, to_default = [], []
+    moves = []
     for s in streams:
-        if s.get("name") == OUT_NAME:
-            continue
-        on_device = bool(s.get("pid")) and belongs_to(s["pid"], device_pids, parent)
-        if on_device and s["id"] not in routed:
-            to_device.append(s["id"])
-        elif not on_device and s["id"] in routed:
-            to_default.append(s["id"])
-    return to_device, to_default
+        if s.get("name", "").startswith(SINK_PREFIX):
+            continue  # our own delayed outputs
+        target = owner_sink(s["pid"], owners, parent) if s.get("pid") else None
+        current = routed.get(s["id"])
+        if target != current and (target or current):
+            moves.append((s["id"], target))
+    return moves
 
 
 def playback_streams() -> list[dict]:
@@ -228,32 +229,32 @@ def playback_streams() -> list[dict]:
 
 class StreamRouter:
     def __init__(self):
-        self.device_pids: set[int] = set()
-        self.routed: set[int] = set()
+        self.owners: dict[int, str] = {}
+        self.routed: dict[int, str] = {}
         self.enabled = True
 
-    def update(self, device_pids: set[int] | None = None):
-        if device_pids is not None:
-            self.device_pids = set(device_pids)
+    def update(self):
         streams = playback_streams()
         live = {s["id"] for s in streams}
-        self.routed &= live
-        pids = self.device_pids if self.enabled else set()
-        to_device, to_default = plan_routes(streams, pids, self.routed)
+        self.routed = {k: v for k, v in self.routed.items() if k in live}
+        owners = self.owners if self.enabled else {}
         names = {s["id"]: s["app"] or s["name"] for s in streams}
-        for sid in to_device:
-            if set_stream_target(sid, SINK_NAME):
-                self.routed.add(sid)
-                log.info("audio of %s -> delayed output", names.get(sid))
-        for sid in to_default:
-            set_stream_target(sid, None)
-            self.routed.discard(sid)
-            log.info("audio of %s -> default output", names.get(sid))
+        for sid, sink in plan_routes(streams, owners, self.routed):
+            if sink:
+                if set_stream_target(sid, sink):
+                    self.routed[sid] = sink
+                    log.info("audio of %s -> %s", names.get(sid), sink)
+            else:
+                set_stream_target(sid, None)
+                self.routed.pop(sid, None)
+                log.info("audio of %s -> default output", names.get(sid))
 
-    def release_all(self):
-        for sid in list(self.routed):
-            set_stream_target(sid, None)
-        self.routed.clear()
+    def release(self, sink: str | None = None):
+        """Gives streams back to the default output (all, or those on one sink)."""
+        for sid, s in list(self.routed.items()):
+            if sink is None or s == sink:
+                set_stream_target(sid, None)
+                del self.routed[sid]
 
 
 class StreamWatcher:
@@ -264,7 +265,6 @@ class StreamWatcher:
         self.proc = None
 
     def start(self):
-        import threading
         try:
             self.proc = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL, text=True, env=_ENV)

@@ -4,7 +4,6 @@ import os
 import shutil
 import subprocess
 
-from .audio import SINK_NAME
 from .config import cache_dir
 
 log = logging.getLogger(__name__)
@@ -40,12 +39,13 @@ def video_path() -> str:
     return str(path)
 
 
-def play() -> subprocess.Popen | None:
-    """Starts looping playback in a window titled TITLE (caller moves it to the device)."""
+def play(sink: str) -> subprocess.Popen | None:
+    """Starts looping playback in a window titled TITLE with audio on `sink`
+    (the caller moves the window to the device)."""
     if not (shutil.which("ffmpeg") and shutil.which("ffplay")):
         log.warning("ffmpeg/ffplay not found: sync test unavailable")
         return None
-    env = {**os.environ, "PULSE_SINK": SINK_NAME}
+    env = {**os.environ, "PULSE_SINK": sink}
     return subprocess.Popen(
         ["ffplay", "-hide_banner", "-loglevel", "error", "-loop", "0",
          "-window_title", TITLE, "-x", "960", "-y", "540", video_path()],

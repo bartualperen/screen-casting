@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +24,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -30,21 +36,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
     private lateinit var statsView: TextView
     private lateinit var waiting: LinearLayout
     private lateinit var waitingText: TextView
+    private lateinit var codeText: TextView
+    private lateinit var hostList: LinearLayout
     private val ui = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("ui", Context.MODE_PRIVATE) }
+    private lateinit var hosts: Hosts
+    private lateinit var discovery: Discovery
+    private lateinit var deviceInfo: JSONObject
 
-    private var link: Link? = null
+    @Volatile private var running = true
+    @Volatile private var link: Link? = null
     @Volatile private var player: VideoPlayer? = null
     @Volatile private var surfaceReady = false
     @Volatile private var hello: JSONObject? = null
     @Volatile private var delayMs = 0
-    private var host = "127.0.0.1"
-    private var state = Link.State.CONNECTING
+    private val pairRequest = AtomicReference<Discovery.Found?>(null)
+    private var manualHost: String? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
     companion object {
         private const val SCREEN_OFF_AFTER_MS = 3 * 60_000L
         private const val DRIFT_EVERY_MS = 60_000L
+        private const val USB_PORT = 27183
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,19 +71,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+        hosts = Hosts(this)
+        deviceInfo = deviceInfo()
+        manualHost = intent.getStringExtra("host")
+        discovery = Discovery(this) { ui.post { showWaiting() } }
         buildUi()
         hideSystemUi()
-
-        host = intent.getStringExtra("host") ?: "127.0.0.1"
-        val port = intent.getIntExtra("port", 27183)
-        if (host != "127.0.0.1") acquireWifiLock()
-        link = Link(host, port, deviceInfo(), this).also { it.start() }
+        discovery.start()
+        thread(name = "connector") { connectorLoop() }
         ui.post(statsTick)
         ui.postDelayed(drift, DRIFT_EVERY_MS)
     }
 
     override fun onDestroy() {
+        running = false
         ui.removeCallbacksAndMessages(null)
+        discovery.stop()
         link?.stop()
         player?.release()
         wifiLock?.release()
@@ -80,6 +96,44 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemUi()
+    }
+
+    // ---- connecting ----------------------------------------------------------------------
+    /** USB first (cheap to try: fails at once without `adb reverse`), then a paired computer
+     *  found on Wi-Fi, then a computer the user picked for pairing. */
+    private fun connectorLoop() {
+        while (running) {
+            if (session(Link.Target("127.0.0.1", USB_PORT, secure = false))) continue
+            val req = pairRequest.getAndSet(null)
+            val paired = discovery.current().firstNotNullOfOrNull { f -> hosts.byPrefix(f.fpPrefix)?.let { f to it } }
+            when {
+                req != null -> session(Link.Target(req.host, req.port, secure = true))
+                paired != null -> session(Link.Target(paired.first.host, paired.first.port, true, paired.second.fp))
+                manualHost != null -> session(Link.Target(manualHost!!, 27184, true,
+                    hosts.all().firstOrNull { it.lastAddr == manualHost }?.fp))
+                else -> Thread.sleep(1000)
+            }
+        }
+    }
+
+    private fun session(t: Link.Target): Boolean {
+        if (t.secure) ui.post { acquireWifiLock() }
+        val l = Link(t, deviceInfo, hosts, this)
+        link = l
+        val talked = l.run()
+        link = null
+        ui.post {
+            hello = null
+            dropPlayer()
+            surfaceView.visibility = View.GONE
+            statsView.visibility = View.GONE
+            codeText.visibility = View.GONE
+            showWaiting()
+            keepScreenOn(false)
+            releaseWifiLock()
+        }
+        if (talked) Thread.sleep(300) else if (t.secure) Thread.sleep(1000)
+        return talked
     }
 
     // ---- UI ------------------------------------------------------------------------------
@@ -100,12 +154,27 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
             gravity = Gravity.CENTER
         })
         waitingText = TextView(this).apply {
-            setTextColor(Color.rgb(70, 70, 70))
+            setTextColor(Color.rgb(80, 80, 80))
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, 16, 0, 0)
         }
         waiting.addView(waitingText)
+        codeText = TextView(this).apply {
+            setTextColor(Color.rgb(200, 200, 200))
+            textSize = 40f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setPadding(0, 24, 0, 0)
+            visibility = View.GONE
+        }
+        waiting.addView(codeText)
+        hostList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 24, 0, 0)
+        }
+        waiting.addView(hostList)
         root.addView(waiting, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
@@ -131,11 +200,35 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
         showWaiting()
     }
 
+    /** Idle screen: status, and the unpaired computers found on Wi-Fi (tap to pair). */
     private fun showWaiting() {
-        waitingText.text = when (state) {
-            Link.State.CONNECTED -> getString(R.string.starting)
-            else -> if (host == "127.0.0.1") getString(R.string.waiting_usb)
-            else getString(R.string.waiting_wifi, host)
+        if (hello != null) return
+        val found = discovery.current()
+        val unpaired = found.filter { hosts.byPrefix(it.fpPrefix) == null }
+        val pairedHere = found.any { hosts.byPrefix(it.fpPrefix) != null }
+        waitingText.text = when {
+            codeText.visibility == View.VISIBLE -> getString(R.string.pair_confirm)
+            pairedHere -> getString(R.string.connecting_wifi)
+            else -> getString(R.string.waiting_usb)
+        }
+        hostList.removeAllViews()
+        if (codeText.visibility != View.VISIBLE) {
+            for (f in unpaired) {
+                hostList.addView(TextView(this).apply {
+                    text = getString(R.string.pair_with, f.hostName)
+                    setTextColor(Color.rgb(170, 170, 170))
+                    textSize = 16f
+                    setPadding(40, 20, 40, 20)
+                    background = GradientDrawable().apply {
+                        setStroke(2, Color.rgb(70, 70, 70)); cornerRadius = 16f
+                    }
+                    setOnClickListener {
+                        pairRequest.set(f)
+                        waitingText.text = getString(R.string.pairing)
+                    }
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 12 })
+            }
         }
         waiting.visibility = View.VISIBLE
     }
@@ -143,9 +236,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
     /** Moves the idle text a little every minute so the OLED doesn't burn in. */
     private val drift = object : Runnable {
         override fun run() {
-            if (waiting.visibility == View.VISIBLE) {
-                waiting.translationX = (Random.nextFloat() - 0.5f) * root.width * 0.3f
-                waiting.translationY = (Random.nextFloat() - 0.5f) * root.height * 0.3f
+            if (waiting.visibility == View.VISIBLE && codeText.visibility != View.VISIBLE) {
+                waiting.translationX = (Random.nextFloat() - 0.5f) * root.width * 0.25f
+                waiting.translationY = (Random.nextFloat() - 0.5f) * root.height * 0.2f
             }
             ui.postDelayed(this, DRIFT_EVERY_MS)
         }
@@ -188,11 +281,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
     }
 
     private fun acquireWifiLock() {
+        if (wifiLock != null) return
         val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         @Suppress("DEPRECATION")
         val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
         else WifiManager.WIFI_MODE_FULL_HIGH_PERF
         wifiLock = wm.createWifiLock(mode, "screen-casting").apply { acquire() }
+    }
+
+    private fun releaseWifiLock() {
+        wifiLock?.release()
+        wifiLock = null
     }
 
     /** Letterboxes the video inside the screen, keeping its aspect ratio. */
@@ -210,14 +309,56 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
     }
 
     private fun deviceInfo(): JSONObject {
+        val id = prefs.getString("device_id", null) ?: UUID.randomUUID().toString().also {
+            prefs.edit().putString("device_id", it).apply()
+        }
         val name = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)
         val dm = resources.displayMetrics
+        // the whole panel (we draw under the camera cutout too), not just the app area
+        val (pw, ph) = if (Build.VERSION.SDK_INT >= 30) {
+            windowManager.maximumWindowMetrics.bounds.let { it.width() to it.height() }
+        } else {
+            val m = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(m)
+            m.widthPixels to m.heightPixels
+        }
+        val w = maxOf(pw, ph)
+        val h = minOf(pw, ph)
+        val (sw, sh) = streamSize(w, h)
         return JSONObject()
+            .put("id", id)
+            .put("v", Link.VERSION)
             .put("model", if (name.isNullOrBlank()) "${Build.MANUFACTURER} ${Build.MODEL}" else name)
             .put("android", Build.VERSION.RELEASE)
             .put("sdk", Build.VERSION.SDK_INT)
-            .put("width", maxOf(dm.widthPixels, dm.heightPixels))
-            .put("height", minOf(dm.widthPixels, dm.heightPixels))
+            .put("width", w)
+            .put("height", h)
+            .put("xdpi", if (dm.widthPixels >= dm.heightPixels) dm.xdpi else dm.ydpi)
+            .put("stream_w", sw)
+            .put("stream_h", sh)
+    }
+
+    /** Largest size with the screen's aspect ratio (up to 1920x1200) that the H.264 decoder
+     *  can play at 60 fps. Measured rates win over the declared ones: e.g. a Snapdragon 680
+     *  declares 1080p30 but measures 180 fps at 1080p. */
+    private fun streamSize(w: Int, h: Int): Pair<Int, Int> {
+        val caps = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .filter { !it.isEncoder && it.supportedTypes.any { t -> t.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } }
+            .map { it.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities }
+        fun ok(c: android.media.MediaCodecInfo.VideoCapabilities, sw: Int, sh: Int): Boolean {
+            if (!c.isSizeSupported(sw, sh)) return false
+            val measured = try { c.getAchievableFrameRatesFor(sw, sh) } catch (_: IllegalArgumentException) { null }
+            return (measured != null && measured.upper >= 60.0) || c.areSizeAndRateSupported(sw, sh, 60.0)
+        }
+        var s = minOf(1f, 1920f / w, 1200f / h)
+        while (s > 0.3f) {
+            val sw = (w * s).toInt() / 8 * 8
+            val sh = (h * s).toInt() / 8 * 8
+            if (caps.any { ok(it, sw, sh) }) return sw to sh
+            s -= 0.05f
+        }
+        return 1280 to 720
     }
 
     // ---- player --------------------------------------------------------------------------
@@ -248,21 +389,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
     }
 
     // ---- Link.Listener (link thread) -----------------------------------------------------
-    override fun onState(state: Link.State) {
-        ui.post {
-            this.state = state
-            if (state != Link.State.CONNECTED) {
-                hello = null
-                dropPlayer()
-                surfaceView.visibility = View.GONE
-                statsView.visibility = View.GONE
-                showWaiting()
-                keepScreenOn(false)
-            }
-        }
-    }
-
-    override fun onHello(info: JSONObject) {
+    override fun onHello(link: Link, info: JSONObject) {
         if (info.optInt("v", 1) > Link.VERSION) {
             ui.post { waitingText.text = getString(R.string.update_app) }
             return
@@ -275,6 +402,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
             pickRefreshRate(info.optInt("fps", 60))
             fitSurface(info)
             waiting.visibility = View.GONE
+            codeText.visibility = View.GONE
             surfaceView.visibility = View.VISIBLE
             statsView.visibility = if (prefs.getBoolean("stats", false)) View.VISIBLE else View.GONE
             ensurePlayer()
@@ -292,6 +420,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
         player?.enqueue(frame)
     }
 
+    override fun onPairCode(code: String, hostCode: String) {
+        ui.post {
+            codeText.text = "${code.take(3)} ${code.drop(3)}"
+            codeText.setTextColor(if (code == hostCode) Color.rgb(200, 200, 200) else Color.rgb(255, 90, 90))
+            codeText.visibility = View.VISIBLE
+            waiting.translationX = 0f
+            waiting.translationY = 0f
+            showWaiting()
+        }
+    }
+
+    override fun onPaired(hostName: String) {
+        ui.post { codeText.visibility = View.GONE }
+    }
+
+    override fun onDenied() {
+        ui.post {
+            codeText.visibility = View.GONE
+            waitingText.text = getString(R.string.denied)
+        }
+    }
+
     private val statsTick = object : Runnable {
         override fun run() {
             val p = player
@@ -303,7 +453,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
                     statsView.text = getString(R.string.stats,
                         s.getInt("fps"), s.getDouble("net"), s.getDouble("dec"),
                         s.getDouble("e2e"), s.getDouble("e2e95"), delayMs,
-                        s.getInt("late"), s.getDouble("rtt"), s.getString("codec"))
+                        s.getInt("late"), s.getDouble("rtt"), s.getString("codec")) +
+                        if (l.secure) " · Wi-Fi" else " · USB"
                 }
             }
             ui.postDelayed(this, 1000)

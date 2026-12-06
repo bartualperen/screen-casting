@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="waiting_usb">Bilgisayar bekleniyor…\nUSB ile bağla ya da bilgisayarda Screen Casting\'i başlat.</string>
-    <string name="waiting_wifi">%1$s adresindeki bilgisayar bekleniyor…</string>
-    <string name="starting">Başlatılıyor…</string>
+    <string name="waiting_usb">Bilgisayar bekleniyor…\nUSB ile bağla ya da Wi-Fi\'daki bir bilgisayarı seç.</string>
+    <string name="connecting_wifi">Wi-Fi üzerinden bağlanılıyor…</string>
+    <string name="pair_with">%1$s ile eşleştir</string>
+    <string name="pairing">Eşleştiriliyor…</string>
+    <string name="pair_confirm">Bu kodu bilgisayarda onayla:</string>
+    <string name="denied">Bilgisayar bağlantıyı reddetti.</string>
     <string name="update_app">Bilgisayardaki sürüm için bu uygulamanın güncellenmesi gerekiyor.</string>
 </resources>

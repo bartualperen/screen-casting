@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from .protocol import PORT
+from .protocol import PORT, WIFI_PORT
 
 
 def config_dir() -> Path:
@@ -21,6 +21,8 @@ def cache_dir() -> Path:
 class Config:
     # Every frame is shown on the device exactly this long after it was captured.
     video_delay_ms: int = 80
+    # Same over Wi-Fi, where the network jitters more.
+    wifi_video_delay_ms: int = 130
     # Fine tuning: audio delay = video delay + offset (speaker/room latency differs per setup).
     audio_offset_ms: int = 0
     bitrate_kbps: int = 12000
@@ -33,8 +35,14 @@ class Config:
     launch_on_plug: bool = True
     # Keep the virtual monitor this long after the device disconnects.
     keep_monitor_s: int = 15
+    # Size of the virtual monitor: "auto" (device's aspect ratio, decoder limits) or "WIDTHxHEIGHT".
+    resolution: str = "auto"
+    # KDE scale of the virtual monitor; 0 = auto (readable text at handheld distance).
+    scale: float = 0.0
     port: int = PORT
-    bind: str = "127.0.0.1"
+    # Accept paired devices over Wi-Fi (TLS) and announce this computer with mDNS.
+    wifi_enabled: bool = True
+    wifi_port: int = WIFI_PORT
     shortcut: str = "Meta+Shift+C"
 
     @property

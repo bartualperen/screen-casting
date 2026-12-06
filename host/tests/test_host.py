@@ -8,39 +8,74 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from screencasting import audio, protocol as P  # noqa: E402
+from screencasting import audio, display, protocol as P  # noqa: E402
 from screencasting.adb import parse_devices  # noqa: E402
 from screencasting.config import Config  # noqa: E402
+from screencasting.security import DeviceStore  # noqa: E402
 
 
 class RoutingTest(unittest.TestCase):
-    # process tree: 1 <- 100 (browser) <- 150 (audio utility) ; 1 <- 200 (player)
+    # process tree: 1 <- 100 (browser) <- 150 (audio utility) ; 1 <- 200 (player) ; 1 <- 300 (chat)
     PARENTS = {100: 1, 150: 100, 200: 1, 300: 1}
 
     def parent(self, pid):
         return self.PARENTS.get(pid)
 
-    def test_child_process_belongs_to_window_owner(self):
-        self.assertTrue(audio.belongs_to(150, {100}, self.parent))
-        self.assertTrue(audio.belongs_to(100, {100}, self.parent))
-        self.assertFalse(audio.belongs_to(200, {100}, self.parent))
-        self.assertFalse(audio.belongs_to(0, {100}, self.parent))
+    def test_child_process_follows_window_owner(self):
+        owners = {100: "sink_1"}
+        self.assertEqual(audio.owner_sink(150, owners, self.parent), "sink_1")
+        self.assertEqual(audio.owner_sink(100, owners, self.parent), "sink_1")
+        self.assertIsNone(audio.owner_sink(200, owners, self.parent))
+        self.assertIsNone(audio.owner_sink(0, owners, self.parent))
 
     def test_plan_moves_only_what_changed(self):
         streams = [
             {"id": 11, "pid": 150, "name": "browser"},
             {"id": 12, "pid": 200, "name": "player"},
             {"id": 13, "pid": 300, "name": "chat"},
-            {"id": 14, "pid": 999, "name": audio.OUT_NAME},
+            {"id": 14, "pid": 999, "name": audio.SINK_PREFIX + "_1_out"},
         ]
-        to_dev, to_def = audio.plan_routes(streams, {100}, routed={12}, parent=self.parent)
-        self.assertEqual(to_dev, [11])      # browser audio follows its window to the device
-        self.assertEqual(to_def, [12])      # player window left the device: give it back
-        # stream 13 was never ours and is not on the device: untouched; our own output skipped
+        moves = audio.plan_routes(streams, {100: "sink_1"}, routed={12: "sink_1"}, parent=self.parent)
+        # browser audio follows its window; the player left the device; chat and our own output untouched
+        self.assertEqual(moves, [(11, "sink_1"), (12, None)])
 
-    def test_nothing_on_device_releases_everything_we_moved(self):
+    def test_window_moved_between_devices(self):
         streams = [{"id": 11, "pid": 150, "name": "b"}]
-        self.assertEqual(audio.plan_routes(streams, set(), {11}, self.parent), ([], [11]))
+        self.assertEqual(audio.plan_routes(streams, {100: "sink_2"}, {11: "sink_1"}, self.parent), [(11, "sink_2")])
+        self.assertEqual(audio.plan_routes(streams, {100: "sink_2"}, {11: "sink_2"}, self.parent), [])
+
+
+class PairingTest(unittest.TestCase):
+    def test_code_depends_on_certificate(self):
+        a = P.pairing_code("AB" * 32, "dev-1", "nonce")
+        self.assertRegex(a, r"^\d{6}$")
+        self.assertEqual(a, P.pairing_code("ab" * 32, "dev-1", "nonce"))  # case-insensitive fingerprint
+        self.assertNotEqual(a, P.pairing_code("cd" * 32, "dev-1", "nonce"))  # a MITM certificate changes it
+
+    def test_store_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DeviceStore(Path(tmp) / "devices.json")
+            token = store.pair("dev-1", "Phone")
+            self.assertTrue(store.is_paired("dev-1", token))
+            self.assertFalse(store.is_paired("dev-1", "wrong"))
+            self.assertFalse(store.is_paired("dev-1", None))
+            self.assertNotIn(token, (Path(tmp) / "devices.json").read_text())  # only the hash is stored
+            self.assertTrue(DeviceStore(Path(tmp) / "devices.json").is_paired("dev-1", token))
+            store.forget("dev-1")
+            self.assertFalse(store.is_paired("dev-1", token))
+
+
+class DisplayTest(unittest.TestCase):
+    def test_stream_size_keeps_aspect_and_limits(self):
+        self.assertEqual(display.stream_size(1080, 2400), (1920, 864))   # portrait phone -> landscape
+        self.assertEqual(display.stream_size(1920, 1200), (1920, 1200))
+        self.assertEqual(display.stream_size(2560, 1600), (1920, 1200))
+        self.assertEqual(display.stream_size(1280, 800), (1280, 800))    # never upscaled
+
+    def test_auto_scale(self):
+        self.assertEqual(display.auto_scale(1920, 2400, 395), 1.75)  # 6.4" phone
+        self.assertEqual(display.auto_scale(1920, 1920, 224), 1.25)  # 10" tablet
+        self.assertEqual(display.auto_scale(1920, 0, 0), 1.0)
 
 
 class AdbTest(unittest.TestCase):

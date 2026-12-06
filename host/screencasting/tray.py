@@ -1,48 +1,60 @@
-"""System tray icon and settings window (PyQt6)."""
+"""System tray icon, pairing prompt and settings window (PyQt6)."""
 import signal
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                             QFormLayout, QHBoxLayout, QLabel, QMenu, QPushButton, QSlider,
-                             QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget)
+                             QFormLayout, QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton,
+                             QSlider, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import audio, desktop
 from .controller import Controller
 from .i18n import _
 
 
-def _slider_row(lo, hi, step, value, suffix, on_change) -> QWidget:
-    w = QWidget()
-    lay = QHBoxLayout(w)
-    lay.setContentsMargins(0, 0, 0, 0)
-    sl = QSlider(Qt.Orientation.Horizontal)
-    sl.setRange(lo, hi)
-    sl.setSingleStep(step)
-    sl.setPageStep(step * 4)
-    sp = QSpinBox()
-    sp.setRange(lo, hi)
-    sp.setSingleStep(step)
-    sp.setSuffix(suffix)
-    sl.setValue(value)
-    sp.setValue(value)
-    sl.valueChanged.connect(sp.setValue)
-    sp.valueChanged.connect(sl.setValue)
-    sp.valueChanged.connect(on_change)
-    lay.addWidget(sl, 1)
-    lay.addWidget(sp)
-    return w
+class SliderRow(QWidget):
+    def __init__(self, lo, hi, step, suffix, on_change):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(lo, hi)
+        self.slider.setSingleStep(step)
+        self.slider.setPageStep(step * 4)
+        self.spin = QSpinBox()
+        self.spin.setRange(lo, hi)
+        self.spin.setSingleStep(step)
+        self.spin.setSuffix(suffix)
+        self.slider.valueChanged.connect(self.spin.setValue)
+        self.spin.valueChanged.connect(self.slider.setValue)
+        self.spin.valueChanged.connect(lambda v: None if self._loading else on_change(v))
+        self._loading = False
+        lay.addWidget(self.slider, 1)
+        lay.addWidget(self.spin)
+
+    def load(self, value):
+        self._loading = True
+        self.spin.setValue(int(value))
+        self._loading = False
+
+
+def _hint(text):
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setStyleSheet("color: gray")
+    return label
 
 
 class SettingsDialog(QDialog):
     def __init__(self, ctl: Controller):
         super().__init__()
         self.ctl = ctl
-        cfg = ctl.cfg
+        self.device = None  # None = defaults for all devices
         self.setWindowTitle(f"Screen Casting — {_('Settings')}")
         self.setWindowIcon(QIcon(desktop.icon_path()))
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(560)
         self._save = QTimer(self, singleShot=True, interval=800, timeout=ctl.save)
+        self._loading = False
 
         root = QVBoxLayout(self)
         self.status = QLabel()
@@ -53,74 +65,152 @@ class SettingsDialog(QDialog):
         root.addWidget(self.detail)
 
         form = QFormLayout()
-        form.addRow(_("Video delay"), _slider_row(0, 300, 5, cfg.video_delay_ms, " ms",
-                                                  self._live(ctl.set_video_delay)))
-        hint = QLabel(_("Every frame appears on the device this long after it was captured. "
-                        "Audio is delayed by the same amount so they stay in sync."))
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: gray")
-        form.addRow("", hint)
-        form.addRow(_("Audio offset"), _slider_row(-200, 200, 5, cfg.audio_offset_ms, " ms",
-                                                   self._live(ctl.set_audio_offset)))
-        hint2 = QLabel(_("Positive if sound comes before the picture, negative if after."))
-        hint2.setStyleSheet("color: gray")
-        form.addRow("", hint2)
-        form.addRow(_("Bitrate"), _slider_row(2000, 40000, 1000, cfg.bitrate_kbps, " kbps",
-                                              self._live(ctl.set_bitrate)))
+        self.devices = QComboBox()
+        self.devices.currentIndexChanged.connect(self._device_changed)
+        form.addRow(_("Device"), self.devices)
+        self.delay = SliderRow(0, 300, 5, " ms", lambda v: self._set("video_delay_ms", v))
+        form.addRow(_("Video delay (USB)"), self.delay)
+        self.wifi_delay = SliderRow(0, 400, 5, " ms", lambda v: self._set("wifi_video_delay_ms", v))
+        form.addRow(_("Video delay (Wi-Fi)"), self.wifi_delay)
+        form.addRow("", _hint(_("Every frame appears on the device this long after it was captured. "
+                                "Audio is delayed by the same amount so they stay in sync.")))
+        self.offset = SliderRow(-200, 200, 5, " ms", lambda v: self._set("audio_offset_ms", v))
+        form.addRow(_("Audio offset"), self.offset)
+        form.addRow("", _hint(_("Positive if sound comes before the picture, negative if after.")))
+        self.bitrate = SliderRow(2000, 40000, 1000, " kbps", lambda v: self._set("bitrate_kbps", v))
+        form.addRow(_("Bitrate"), self.bitrate)
+
+        self.resolution = QComboBox()
+        self.resolution.setEditable(True)
+        self.resolution.addItem(_("Automatic"), "auto")
+        for r in ("1920x1080", "1920x1200", "2560x1600", "1280x720"):
+            self.resolution.addItem(r, r)
+        self.resolution.activated.connect(lambda _i: self._set("resolution", self._res_value()))
+        self.resolution.lineEdit().editingFinished.connect(lambda: self._set("resolution", self._res_value()))
+        form.addRow(_("Screen size"), self.resolution)
+        self.scale = QComboBox()
+        self.scale.addItem(_("Automatic"), 0.0)
+        for v in (1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0):
+            self.scale.addItem(f"{v:g}×", v)
+        self.scale.activated.connect(lambda _i: self._set("scale", self.scale.currentData()))
+        form.addRow(_("Scale"), self.scale)
 
         self.sinks = QComboBox()
         self.sinks.addItem(_("Default output"), "")
         for name, desc in audio.list_sinks():
             self.sinks.addItem(desc, name)
-        i = self.sinks.findData(cfg.audio_target)
-        self.sinks.setCurrentIndex(max(0, i))
-        self.sinks.currentIndexChanged.connect(
-            lambda _i: self._live(ctl.set_audio_target)(self.sinks.currentData()))
+        self.sinks.setCurrentIndex(max(0, self.sinks.findData(ctl.cfg.audio_target)))
+        self.sinks.activated.connect(lambda _i: self._set_global("audio_target", self.sinks.currentData()))
         form.addRow(_("Audio output"), self.sinks)
         root.addLayout(form)
 
         route = QCheckBox(_("Route audio of apps on the device automatically"))
-        route.setChecked(cfg.auto_route_audio)
-        route.toggled.connect(self._live(ctl.set_auto_route))
+        route.setChecked(ctl.cfg.auto_route_audio)
+        route.toggled.connect(lambda v: self._set_global("auto_route_audio", v))
         launch = QCheckBox(_("Open the app when a device is plugged in (USB)"))
-        launch.setChecked(cfg.launch_on_plug)
-        launch.toggled.connect(self._live(lambda v: setattr(cfg, "launch_on_plug", v)))
+        launch.setChecked(ctl.cfg.launch_on_plug)
+        launch.toggled.connect(lambda v: self._set_global("launch_on_plug", v))
+        wifi = QCheckBox(_("Allow devices over Wi-Fi (restart needed)"))
+        wifi.setChecked(ctl.cfg.wifi_enabled)
+        wifi.toggled.connect(lambda v: self._set_global("wifi_enabled", v))
         auto = QCheckBox(_("Start when I log in"))
         auto.setChecked(desktop.autostart_enabled())
         auto.toggled.connect(desktop.set_autostart)
-        for cb in (route, launch, auto):
+        for cb in (route, launch, wifi, auto):
             root.addWidget(cb)
-
-        sc = QLabel(_("Shortcut: {key} sends the active window to the device and back. "
-                      "Change it in System Settings → Shortcuts → KWin.", key=cfg.shortcut))
-        sc.setWordWrap(True)
-        root.addWidget(sc)
+        root.addWidget(_hint(_("Shortcut: {key} sends the active window to the device and back. "
+                               "Change it in System Settings → Shortcuts → KWin.", key=ctl.cfg.shortcut)))
 
         buttons = QDialogButtonBox()
         self.sync = QPushButton(_("Sync test"))
         self.sync.setCheckable(True)
-        self.sync.toggled.connect(lambda on: ctl.start_sync_test() if on else ctl.stop_sync_test())
+        self.sync.toggled.connect(self._sync_toggled)
+        self.forget = QPushButton(_("Forget device"))
+        self.forget.clicked.connect(self._forget)
         buttons.addButton(self.sync, QDialogButtonBox.ButtonRole.ActionRole)
+        buttons.addButton(self.forget, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.addButton(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.close)
         root.addWidget(buttons)
 
         ctl.listeners.append(self.refresh)
+        self._fill_devices()
         self.refresh()
 
-    def _live(self, fn):
-        def apply(v):
-            fn(v)
-            self._save.start()
-        return apply
+    # -- device selection -----------------------------------------------------
+    def _fill_devices(self):
+        current = self.device
+        self._loading = True
+        self.devices.clear()
+        self.devices.addItem(_("All devices (defaults)"), None)
+        known = dict(self.ctl.store.paired())
+        for did, s in self.ctl.sessions.items():
+            known.setdefault(did, {"name": s.name})
+        for did, d in known.items():
+            self.devices.addItem(d.get("name", did), did)
+        i = self.devices.findData(current)
+        if i < 0 and self.ctl.sessions:  # pick the first connected device by default
+            i = self.devices.findData(next(iter(self.ctl.sessions)))
+        self.devices.setCurrentIndex(max(0, i))
+        self._loading = False
+        self._device_changed()
+
+    def _device_changed(self, *_args):
+        if self._loading:
+            return
+        self.device = self.devices.currentData()
+        g = lambda k: self.ctl.get_setting(self.device, k)  # noqa: E731
+        self.delay.load(g("video_delay_ms"))
+        self.wifi_delay.load(g("wifi_video_delay_ms"))
+        self.offset.load(g("audio_offset_ms"))
+        self.bitrate.load(g("bitrate_kbps"))
+        res = str(g("resolution"))
+        i = self.resolution.findData(res)
+        if i >= 0:
+            self.resolution.setCurrentIndex(i)
+        else:
+            self.resolution.setEditText(res)
+        self.scale.setCurrentIndex(max(0, self.scale.findData(float(g("scale") or 0))))
+        self.forget.setEnabled(self.device is not None)
+        self.sync.setEnabled(self.device in self.ctl.sessions or (self.device is None and bool(self.ctl.sessions)))
+
+    def _res_value(self) -> str:
+        text = self.resolution.currentText().strip().lower().replace("×", "x").replace(" ", "")
+        parts = text.split("x")
+        return text if len(parts) == 2 and all(p.isdigit() for p in parts) else "auto"
+
+    # -- changes ----------------------------------------------------------------
+    def _set(self, key, value):
+        self.ctl.set_setting(self.device, key, value)
+        self._save.start()
+
+    def _set_global(self, key, value):
+        self.ctl.set_setting(None, key, value)
+        self._save.start()
+
+    def _sync_toggled(self, on):
+        if on:
+            self.ctl.start_sync_test(self.device)
+        else:
+            self.ctl.stop_sync_test()
+
+    def _forget(self):
+        if self.device:
+            self.ctl.forget_device(self.device)
+            self.device = None
+            self._fill_devices()
 
     def refresh(self):
         self.status.setText(self.ctl.status_text())
-        s = self.ctl.stats
+        s = self.ctl.sessions.get(self.device) if self.device else next(iter(self.ctl.sessions.values()), None)
+        st = s.stats if s else {}
         self.detail.setText(
             _("network {net:.1f} · decode {dec:.1f} · on screen {e2e:.1f} ms (p95 {e2e95:.1f}) · late {late}",
-              net=s.get("net", 0), dec=s.get("dec", 0), e2e=s.get("e2e", 0),
-              e2e95=s.get("e2e95", 0), late=s.get("late", 0)) if s else _("Not connected"))
+              net=st.get("net", 0), dec=st.get("dec", 0), e2e=st.get("e2e", 0),
+              e2e95=st.get("e2e95", 0), late=st.get("late", 0)) if st else _("Not connected"))
+        known = {self.devices.itemData(i) for i in range(self.devices.count())}
+        if any(did not in known for did in self.ctl.sessions):
+            self._fill_devices()
         if self.sync.isChecked() and not self.ctl.sync_test_running:
             self.sync.setChecked(False)
 
@@ -136,27 +226,37 @@ class Tray:
         self.ctl = ctl
         self.dialog = None
         self.icon = QSystemTrayIcon(QIcon(desktop.icon_path()))
-        menu = QMenu()
-        self.status = QAction("", menu, enabled=False)
-        self.detail = QAction("", menu, enabled=False)
-        menu.addAction(self.status)
-        menu.addAction(self.detail)
-        self.retry = QAction(_("Start virtual monitor"), menu)
-        self.retry.triggered.connect(ctl.retry)
-        menu.addAction(self.retry)
-        menu.addSeparator()
-        send = menu.addAction(f"{_('Send active window to device')}\t{ctl.cfg.shortcut}")
-        send.triggered.connect(ctl.send_active_window)
-        menu.addAction(_("Settings…")).triggered.connect(self.show_settings)
-        menu.addSeparator()
-        menu.addAction(_("Quit")).triggered.connect(QApplication.quit)
-        self.menu = menu
-        self.icon.setContextMenu(menu)
+        self.menu = QMenu()
+        self.menu.aboutToShow.connect(self._build_menu)
+        self._build_menu()
+        self.icon.setContextMenu(self.menu)
         self.icon.activated.connect(self._activated)
         ctl.notify = lambda title, text: self.icon.showMessage(title, text, QIcon(desktop.icon_path()))
+        ctl.pair_prompt = self._pair_prompt
         ctl.listeners.append(self.refresh)
         self.refresh()
         self.icon.show()
+
+    def _build_menu(self):
+        m = self.menu
+        m.clear()
+        if self.ctl.sessions:
+            for s in self.ctl.sessions.values():
+                a = QAction(s.status_text(), m)
+                a.setEnabled(False)
+                m.addAction(a)
+        else:
+            a = QAction(_("Waiting for a device"), m)
+            a.setEnabled(False)
+            m.addAction(a)
+        if self.ctl.can_retry:
+            m.addAction(_("Start virtual monitor")).triggered.connect(self.ctl.retry)
+        m.addSeparator()
+        m.addAction(f"{_('Send active window to device')}\t{self.ctl.cfg.shortcut}").triggered.connect(
+            self.ctl.send_active_window)
+        m.addAction(_("Settings…")).triggered.connect(self.show_settings)
+        m.addSeparator()
+        m.addAction(_("Quit")).triggered.connect(QApplication.quit)
 
     def _activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
@@ -169,15 +269,24 @@ class Tray:
         self.dialog.raise_()
         self.dialog.activateWindow()
 
+    def _pair_prompt(self, name, code, answer):
+        box = QMessageBox(QMessageBox.Icon.Question, _("Pairing request"),
+                          _("Allow {name} to use this computer as a screen?", name=name))
+        box.setWindowIcon(QIcon(desktop.icon_path()))
+        box.setInformativeText(f"{_('Check that the device shows the same code:')}\n\n"
+                               f"<b style='font-size:20pt'>{code[:3]} {code[3:]}</b>")
+        box.setTextFormat(Qt.TextFormat.RichText)
+        allow = box.addButton(_("Allow"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(_("Deny"), QMessageBox.ButtonRole.RejectRole)
+        box.setWindowModality(Qt.WindowModality.NonModal)
+        box.finished.connect(lambda _r: answer(box.clickedButton() is allow))
+        box.show()
+        box.raise_()
+        self._box = box  # keep a reference while it is open
+        self.icon.showMessage(_("Pairing request"), f"{name}: {code[:3]} {code[3:]}", QIcon(desktop.icon_path()))
+
     def refresh(self):
-        text = self.ctl.status_text()
-        s = self.ctl.stats
-        detail = _("{fps} fps · {e2e:.0f} ms on screen", fps=s.get("fps", 0), e2e=s.get("e2e", 0)) if s else ""
-        self.status.setText(text)
-        self.detail.setText(detail)
-        self.detail.setVisible(bool(detail))
-        self.retry.setVisible(self.ctl.can_retry)
-        self.icon.setToolTip(f"Screen Casting\n{text}" + (f"\n{detail}" if detail else ""))
+        self.icon.setToolTip(f"Screen Casting\n{self.ctl.status_text()}")
 
 
 def run(ctl: Controller) -> int:

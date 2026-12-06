@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Screen Casting</string>
-    <string name="waiting_usb">Waiting for the computer…\nPlug in via USB, or start Screen Casting on the computer.</string>
-    <string name="waiting_wifi">Waiting for the computer at %1$s…</string>
-    <string name="starting">Starting…</string>
+    <string name="waiting_usb">Waiting for the computer…\nPlug in via USB, or pick a computer on Wi-Fi.</string>
+    <string name="connecting_wifi">Connecting over Wi-Fi…</string>
+    <string name="pair_with">Pair with %1$s</string>
+    <string name="pairing">Pairing…</string>
+    <string name="pair_confirm">Confirm this code on the computer:</string>
+    <string name="denied">The computer declined the connection.</string>
     <string name="update_app">The computer needs a newer version of this app.</string>
     <string name="stats" translatable="false">%1$d fps | net %2$.1f | decode %3$.1f ms\nON SCREEN %4$.1f ms (p95 %5$.1f) target %6$d\nlate %7$d | rtt %8$.1f\n%9$s</string>
 </resources>
