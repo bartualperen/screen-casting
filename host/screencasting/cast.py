@@ -169,6 +169,25 @@ class CastPlayer:
     def __init__(self, session):
         self.s = session
         self.mpv: Mpv | None = None
+        self._thumb_n = 0
+        self._thumb_title = None
+        self._thumb_at = 0.0
+
+    def art_url(self) -> str:
+        """A frame of what plays, as the remote's cover: taken when the title changes and every
+        30 s (mpv writes it asynchronously; the art loader retries until the file is complete)."""
+        if not self.active or not self.mpv:
+            return ""
+        now = time.monotonic()
+        if self.title != self._thumb_title or now - self._thumb_at > 30:
+            self._thumb_title, self._thumb_at = self.title, now
+            self._thumb_n += 1
+            self._thumb(self._thumb_n - 2).unlink(missing_ok=True)
+            self.mpv.command("screenshot-to-file", str(self._thumb(self._thumb_n)), "video")
+        return f"file://{self._thumb(self._thumb_n)}"
+
+    def _thumb(self, n: int) -> Path:
+        return cache_dir() / f"cast-{self.s.index}-{n}.jpg"
 
     @property
     def active(self) -> bool:
@@ -201,6 +220,8 @@ class CastPlayer:
             self.mpv = Mpv(str(self.s.index), self.s.sink.name, height, self.s.ctl.changed, self._on_error)
             if not self.mpv.start():
                 return "mpv could not be started"
+        if not append:
+            self.mpv.command("set_property", "pause", False)  # mpv keeps "paused" across files
         for i, src in enumerate(sources):
             mode = "append-play" if (append or i > 0) else "replace"
             self.mpv.command("loadfile", normalize(src), mode)

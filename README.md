@@ -12,7 +12,7 @@ in sync.
 
 <p align="center">
   <img src="docs/tablet-cast.jpg" width="49%" alt="A file cast to a tablet">
-  <img src="docs/tablet-remote.jpg" width="49%" alt="Remote controls over the picture">
+  <img src="docs/tablet-remote.jpg" width="49%" alt="The remote page">
 </p>
 
 **Key idea: fixed latency, not minimal latency.** The device shows every frame exactly *D* ms
@@ -21,7 +21,7 @@ apps on the device by the same *D*. Picture and sound stay in sync on separate d
 
 ## Status
 
-**v0.1.1** — first release plus a fix for using several devices at once. Phase 4 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
+**v0.1.2**. Phase 4 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
 device sized to its screen, several devices at once, casting (files and links from Dolphin,
 the tray or the command line), and a remote: what plays on the PC, its controls and the PC's
 volume, plus touch input on the device's monitor. KDE Plasma 6 (Wayland) only.
@@ -109,10 +109,13 @@ screen-casting pause | stop | next | prev | seek -10 | status
 It plays in mpv, full screen on that device, with its sound on the device's delayed output.
 Links are limited to the device's screen height (e.g. 800p on an 800-pixel tablet).
 
-**Remote**: when nothing is on the device's monitor, the device shows what plays on the PC
-(any MPRIS player — browsers, music players — and casts) with play/pause, previous/next,
-seeking, the PC's volume and mute; tap the player name to switch players. While a window is
-shown, tap **⋯** (top right) for the same controls as a bar over the picture.
+**Remote**: the device has two pages — swipe left/right to switch (with touch input on, start
+the swipe at the left or right edge of the picture). The remote page shows the time and date
+and what plays on the PC (any MPRIS player — browsers, music players — and casts) with its
+cover (the app's icon when there is none, a frame of the video for casts), play/pause,
+previous/next, 10-second skips, seeking, the PC's volume and mute; tap the player name to
+switch players. The device opens the remote page when nothing is on its monitor and the
+picture when a window arrives; on the picture, **⋯** (top right) shows the controls as a bar.
 
 **Touch**: with `touch_input` on (default), one finger works as a mouse on that monitor (tap =
 click, drag = drag) and two fingers scroll. KDE asks once to allow remote control.
@@ -201,6 +204,10 @@ Protocol: `[type u8][length u32][payload]`, see `host/screencasting/protocol.py`
   (they land at workspace coordinates) but maps absolute pointer motion to the stream's monitor.
   A click is only sent after KWin reports the cursor exactly where it was moved on the device's
   monitor; otherwise touch input switches itself off.
+- With two devices at once, touch input on the second one can miss its monitor: KDE's portal
+  maps the pointer to where the monitor was created, before Screen Casting moves it next to the
+  first one. The interlock then turns touch off for that device (no clicks), but the pointer may
+  already have moved — onto a screen corner it can open KDE's Overview.
 - KWin draws virtual monitors less often when the system is heavily loaded (seen: 60 → 30/15 fps
   with swap pressure); the stats show the source fps next to the device fps.
 - Audio routing follows window PIDs: an app with windows both on the PC and on the device
@@ -228,8 +235,9 @@ USB ile bağlanan cihaz sonra Wi-Fi'dan kendiliğinden bağlanır; yeni cihazda 
 kodu karşılaştırıp bilgisayarda onaylarsın. Birden fazla cihaz desteklenir. Yayın: Dolphin'de
 sağ tık → *Cihaza yayınla*, tepsiden *Panodaki bağlantıyı yayınla* ya da
 `screen-casting cast dosya.mkv`; oynatma cihazda tam ekran, ses bilgisayarda senkron. Kumanda:
-cihazın monitöründe pencere yokken bilgisayarda çalan şey (oynat/duraklat, sarma, ses seviyesi)
-tam ekran görünür; pencere varken sağ üstteki **⋯** aynı kontrolleri açar. Dokunma: tek parmak
+sağa/sola kaydırarak kumanda sayfası ile masaüstü arasında geçilir (dokunma açıkken kaydırmayı
+kenardan başlat). Kumanda sayfasında saat, tarih, kapak, oynat/duraklat, 10 sn ileri/geri,
+sarma ve ses seviyesi var; sağ üstteki **⋯** aynı kontrolleri görüntünün üstünde açar. Dokunma: tek parmak
 fare gibi (dokun = tıkla, sürükle), iki parmak kaydırır.
 
 ## License

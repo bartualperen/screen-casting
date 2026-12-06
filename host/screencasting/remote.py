@@ -21,9 +21,61 @@ from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
 log = logging.getLogger(__name__)
 
 MPRIS_PREFIX = "org.mpris.MediaPlayer2."
+_DESKTOP_DIRS = [os.path.expanduser("~/.local/share/applications"), "/usr/local/share/applications",
+                 "/usr/share/applications", "/var/lib/snapd/desktop/applications",
+                 "/var/lib/flatpak/exports/share/applications",
+                 os.path.expanduser("~/.local/share/flatpak/exports/share/applications")]
+_ICON_DIRS = [os.path.expanduser("~/.local/share/icons/hicolor"), "/usr/share/icons/hicolor"]
+_ICON_SIZES = ("512x512", "256x256", "scalable", "192x192", "128x128", "96x96", "64x64", "48x48")
 MPRIS_PATH = "/org/mpris/MediaPlayer2"
 PLAYER_IFACE = "org.mpris.MediaPlayer2.Player"
 ART_SIZE = 480
+
+
+def find_icon(icon: str) -> str | None:
+    """Icon file for an Icon= value (absolute path or a hicolor/pixmaps name), largest first."""
+    if not icon:
+        return None
+    if os.path.isabs(icon):
+        return icon if os.path.exists(icon) else None
+    for base in _ICON_DIRS:
+        for size in _ICON_SIZES:
+            for ext in ("png", "svg"):
+                f = os.path.join(base, size, "apps", f"{icon}.{ext}")
+                if os.path.exists(f):
+                    return f
+    for ext in ("png", "svg"):
+        f = f"/usr/share/pixmaps/{icon}.{ext}"
+        if os.path.exists(f):
+            return f
+    return None
+
+
+def desktop_info(candidates: list[str]) -> tuple[str | None, str | None]:
+    """(Name, icon file) from the first desktop file found among candidate ids."""
+    for cid in candidates:
+        if not cid:
+            continue
+        for d in _DESKTOP_DIRS:
+            f = os.path.join(d, cid + ".desktop")
+            if not os.path.exists(f):
+                continue
+            name = icon = None
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    in_entry = False
+                    for line in fh:
+                        line = line.strip()
+                        if line.startswith("["):
+                            in_entry = line == "[Desktop Entry]"
+                        elif in_entry and line.startswith("Name=") and name is None:
+                            name = line[5:]
+                        elif in_entry and line.startswith("Icon=") and icon is None:
+                            icon = line[5:]
+            except OSError:
+                continue
+            return name, find_icon(icon or "")
+    return None, None
 
 
 class MprisPlayer:
@@ -41,6 +93,19 @@ class MprisPlayer:
             self.identity = ident.unpack()[0]
         except GLib.Error:
             self.identity = name[len(MPRIS_PREFIX):].split(".")[0].capitalize()
+        # a friendlier name and an icon (shown when the player gives no cover art)
+        entry = None
+        try:
+            r = bus.call_sync(name, MPRIS_PATH, "org.freedesktop.DBus.Properties", "Get",
+                              GLib.Variant("(ss)", ("org.mpris.MediaPlayer2", "DesktopEntry")),
+                              GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE, 1000, None)
+            entry = r.unpack()[0]
+        except GLib.Error:
+            pass  # e.g. snaps deny it
+        short = name[len(MPRIS_PREFIX):].split(".")[0]
+        app_name, self.icon = desktop_info([entry, short, f"{short}_{short}", short.capitalize()])
+        if app_name:
+            self.identity = app_name
         if self.status == "Playing":
             self.last_playing = time.monotonic()
 
@@ -79,7 +144,9 @@ class MprisPlayer:
             "status": self.status, "position_ms": self.position_us() // 1000,
             "length_ms": int(md.get("mpris:length") or 0) // 1000,
             "can_next": bool(self._prop("CanGoNext", False)), "can_prev": bool(self._prop("CanGoPrevious", False)),
-            "can_seek": bool(self._prop("CanSeek", False)), "art_url": md.get("mpris:artUrl") or "",
+            "can_seek": bool(self._prop("CanSeek", False)),
+            "art_url": md.get("mpris:artUrl") or ("file://" + self.icon if self.icon else ""),
+            "art_kind": "cover" if md.get("mpris:artUrl") else "icon",
         }
 
     def control(self, action: str, value=None):
@@ -100,6 +167,8 @@ class MprisPlayer:
                 call("Next")
             case "prev":
                 call("Previous")
+            case "seek_by" if value is not None:
+                call("Seek", "(x)", (int(value) * 1000,))
             case "seek" if value is not None:
                 track = self.metadata.get("mpris:trackid")
                 if track:
@@ -231,5 +300,12 @@ def scale_jpeg(raw: bytes, size: int = ART_SIZE) -> bytes:
     if s < 1.0:
         pb = pb.scale_simple(max(1, int(pb.get_width() * s)), max(1, int(pb.get_height() * s)),
                              GdkPixbuf.InterpType.BILINEAR)
+    if pb.get_has_alpha():
+        # JPEG has no alpha: flatten icons onto the panel's dark tile colour
+        flat = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, pb.get_width(), pb.get_height())
+        flat.fill(0x232323FF)
+        pb.composite(flat, 0, 0, pb.get_width(), pb.get_height(), 0, 0, 1, 1,
+                     GdkPixbuf.InterpType.BILINEAR, 255)
+        pb = flat
     ok, data = pb.save_to_bufferv("jpeg", ["quality"], ["85"])
     return bytes(data)

@@ -19,6 +19,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -62,6 +63,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
     @Volatile private var touchEnabled = false
     private var screenEmpty = false
     private var overlayShown = false
+    private var remotePage = false       // the full-screen remote page instead of the picture
+    private var edgeGesture = false      // a touch that started at a screen edge (page swipe)
+    private lateinit var pageDots: TextView
     private var wifiLock: WifiManager.WifiLock? = null
 
     companion object {
@@ -146,6 +150,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
             touchEnabled = false
             screenEmpty = false
             overlayShown = false
+            remotePage = false
             updateViews()
             dropPlayer()
             surfaceView.visibility = View.GONE
@@ -161,7 +166,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
 
     // ---- UI ------------------------------------------------------------------------------
     private fun buildUi() {
-        root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        root = SwipeLayout(this).apply { setBackgroundColor(Color.BLACK) }
         surfaceView = SurfaceView(this).apply { visibility = View.GONE }
         root.addView(surfaceView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
@@ -242,6 +247,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
         }
         root.addView(menuButton, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
+        pageDots = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            alpha = 0f
+            setPadding(0, 0, 0, 24)
+        }
+        root.addView(pageDots, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         statsView.bringToFront()
         surfaceView.setOnTouchListener { v, e -> onVideoTouch(v, e) }
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> hello?.let { fitSurface(it) } }
@@ -254,6 +268,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
      *  Without it (or when the computer didn't allow it) a tap shows the controls. */
     private fun onVideoTouch(v: View, e: MotionEvent): Boolean {
         val l = link
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            // a touch starting at the left/right edge belongs to page swiping, not to the computer
+            edgeGesture = touchEnabled && atEdge(e.rawX)
+        }
+        if (edgeGesture) {
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) edgeGesture = false
+            return true
+        }
         if (!touchEnabled || l == null) {
             if (e.actionMasked == MotionEvent.ACTION_UP) toggleOverlay()
             return true
@@ -283,7 +305,32 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
         scheduleOverlayHide()
     }
 
-    /** Video / full-screen remote (nothing on the monitor) / video with the controls on top. */
+    private val edgePx get() = 28 * resources.displayMetrics.density
+
+    private fun atEdge(x: Float) = x < edgePx || x > root.width - edgePx
+
+    /** Where a horizontal swipe may switch pages. */
+    private fun canSwipeFrom(x: Float, y: Float): Boolean {
+        if (hello == null) return false
+        if (remote.visibility == View.VISIBLE && remote.isOnSlider(x, y)) return false
+        if (remotePage || !touchEnabled) return true
+        return atEdge(x)  // the picture with touch input: fingers go to the computer
+    }
+
+    private fun swipePage() {
+        remotePage = !remotePage
+        overlayShown = false
+        updateViews()
+        val dots = if (remotePage) "●  ○" else "○  ●"
+        pageDots.text = dots
+        pageDots.bringToFront()
+        pageDots.animate().cancel()
+        pageDots.alpha = 0.8f
+        pageDots.animate().alpha(0f).setStartDelay(1200).setDuration(600).start()
+    }
+
+    /** Two pages: the remote (also what you get when nothing is on the monitor) and the picture,
+     *  with the controls as a bar over the picture on demand. */
     private fun updateViews() {
         if (hello == null) {
             remote.visibility = View.GONE
@@ -291,7 +338,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
             return
         }
         when {
-            screenEmpty -> {
+            remotePage -> {
                 remote.overlay = false
                 remote.visibility = View.VISIBLE
                 menuButton.visibility = View.GONE
@@ -578,7 +625,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
             remote.update(state)
             val empty = state.optBoolean("screen_empty", false)
             if (empty != screenEmpty) {
+                // something appeared on / left the monitor: show the matching page
                 screenEmpty = empty
+                remotePage = empty
+                overlayShown = false
                 updateViews()
             }
         }
@@ -612,6 +662,62 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
                 }
             }
             ui.postDelayed(this, 1000)
+        }
+    }
+
+    /** Root view: turns horizontal swipes into page switches, leaving taps and vertical drags
+     *  (and sliders) to the children. */
+    private inner class SwipeLayout(ctx: Context) : FrameLayout(ctx) {
+        private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var tracking = false
+        private var swiping = false
+
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.x
+                    downY = e.y
+                    swiping = false
+                    tracking = canSwipeFrom(e.x, e.y)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> tracking = false
+                MotionEvent.ACTION_MOVE -> if (tracking && !swiping) {
+                    val dx = e.x - downX
+                    val dy = e.y - downY
+                    if (abs(dx) > slop * 3 && abs(dx) > abs(dy) * 1.5f) {
+                        swiping = true
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (!swiping) return super.onTouchEvent(e)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_UP -> {
+                    if (abs(e.x - downX) > 60 * resources.displayMetrics.density) swipePage()
+                    swiping = false
+                }
+                MotionEvent.ACTION_CANCEL -> swiping = false
+            }
+            return true
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            super.onLayout(changed, l, t, r, b)
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                // keep the system back gesture off the middle of the edges we use for swiping
+                val e = edgePx.toInt()
+                val half = (100 * resources.displayMetrics.density).toInt()
+                val cy = (b - t) / 2
+                systemGestureExclusionRects = listOf(
+                    android.graphics.Rect(0, cy - half, e, cy + half),
+                    android.graphics.Rect(r - l - e, cy - half, r - l, cy + half))
+            }
         }
     }
 }

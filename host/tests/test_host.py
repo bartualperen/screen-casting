@@ -167,6 +167,23 @@ class CastTest(unittest.TestCase):
         self.assertIn("Name=Tablet", text)
 
 
+class ArtTest(unittest.TestCase):
+    def test_transparent_icons_become_jpeg(self):
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+        from screencasting import remote
+        pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 600, 300)
+        pb.fill(0x3DAEE980)
+        ok, png = pb.save_to_bufferv("png", [], [])
+        jpeg = remote.scale_jpeg(bytes(png))
+        self.assertEqual(jpeg[:2], b"\xff\xd8")
+        out = GdkPixbuf.PixbufLoader()
+        out.write(jpeg)
+        out.close()
+        self.assertEqual(out.get_pixbuf().get_width(), remote.ART_SIZE)
+
+
 class FakeMonitor:
     def __init__(self):
         self.calls = []
@@ -211,6 +228,12 @@ class TouchMouseTest(unittest.TestCase):
         self.tm.touch(0, 0, 10, 10)  # KWin sends nothing: the cursor did not move
         self.tm.touch(2, 0, 10, 10)
         self.assertEqual(self.mon.calls, [("move", 10, 10), ("press",), ("release",)])
+
+    def test_cancel_never_clicks(self):
+        self.tm.touch(0, 0, 10, 10)
+        self.tm.touch(3, 0, 10, 10)   # cancelled before KWin confirmed the position
+        self.tm.cursor(1010, 10)
+        self.assertNotIn(("press",), self.mon.calls)
 
     def test_two_fingers_scroll(self):
         self.tm.touch(0, 0, 100, 100)

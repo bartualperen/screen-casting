@@ -328,7 +328,8 @@ class Controller:
                 player = {"id": "cast", "name": "Screen Casting", "title": s.cast.title, "artist": "",
                           "status": "Paused" if s.cast.paused else "Playing", "position_ms": int(t * 1000),
                           "length_ms": int(d * 1000), "can_next": s.cast.playlist_count > 1,
-                          "can_prev": s.cast.playlist_count > 1, "can_seek": d > 0, "art_url": ""}
+                          "can_prev": s.cast.playlist_count > 1, "can_seek": d > 0,
+                          "art_url": s.cast.art_url(), "art_kind": "frame"}
         if player is None:
             p = self.mpris.pick(s.remote_player)
             player = p.state() if p else None
@@ -364,17 +365,20 @@ class Controller:
         if not s or s.conn is not conn:
             return
         action, value = msg.get("action"), msg.get("value")
+        log.debug("%s: remote %s %s", s.name, action, value if value is not None else "")
         if action == "volume" and value is not None:
             remote.set_volume(float(value))
         elif action == "mute":
             remote.toggle_mute()
         elif action == "select":
             s.remote_player = value or None
-        elif action in ("playpause", "next", "prev", "seek"):
+        elif action in ("playpause", "next", "prev", "seek", "seek_by"):
             use_cast = s.cast.active and s.remote_player in (None, "cast")
             if use_cast:
                 if action == "seek":
                     s.cast.control("seek_to", float(value or 0) / 1000)
+                elif action == "seek_by":
+                    s.cast.control("seek", float(value or 0) / 1000)
                 else:
                     s.cast.control({"playpause": "pause"}.get(action, action))
             else:

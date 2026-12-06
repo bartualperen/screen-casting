@@ -71,6 +71,9 @@ class TouchMouse:
                 self.pressed = False
             elif self.want_press and action == UP:
                 self.release_after_press = True  # a quick tap: click once confirmed
+            if action == CANCEL:  # the gesture was taken over (e.g. a page swipe): no click at all
+                self.want_press = False
+                self.release_after_press = False
 
     def _move(self, x, y):
         self.target = (x, y)
