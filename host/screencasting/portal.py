@@ -29,6 +29,15 @@ class PortalError(RuntimeError):
     pass
 
 
+def _finish(conn, result):
+    """Explicit completion callback: without one, PyGObject (3.50+) turns the call into an
+    asyncio awaitable, which drags in its GLib event-loop policy."""
+    try:
+        conn.call_finish(result)
+    except GLib.Error:
+        pass
+
+
 class VirtualMonitor:
     """One portal session = one virtual monitor. Closing the session removes it.
 
@@ -155,7 +164,7 @@ class VirtualMonitor:
             self._closed_sub = None
         if self.session:
             self.bus.call(BUS, self.session, SESSION, "Close", None, None,
-                          Gio.DBusCallFlags.NONE, NO_TIMEOUT, None, None)
+                          Gio.DBusCallFlags.NONE, NO_TIMEOUT, None, _finish)
             self.session = None
 
     # -- internals ----------------------------------------------------------

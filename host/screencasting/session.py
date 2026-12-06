@@ -77,7 +77,7 @@ class DeviceSession:
             self.sink.set_delay(self.audio_delay_ms)
         elif key == "bitrate_kbps":
             self.encoder.set_bitrate(int(self.setting("bitrate_kbps")))
-        elif key in ("scale", "resolution") and self.output_id is not None:
+        elif key in ("scale", "resolution") and self.resolve_output() is not None:
             self._configure_output()  # the stream renegotiates; on_size sends a new HELLO
 
     def target_size(self) -> tuple[int, int]:
@@ -116,7 +116,7 @@ class DeviceSession:
         self.ctl.store.get(self.id)["info"] = dict(conn.info, token=None, nonce=None)
         self._cancel_teardown()
         if self.state == STREAMING and self.size:
-            if self.output_id is not None and display.current_size(self.output_id) != self.target_size():
+            if self.resolve_output() is not None and display.current_size(self.output_id) != self.target_size():
                 self._configure_output()  # e.g. the app now reports a different screen
             conn.hello(*self.size, self.ctl.cfg.fps, self.video_delay_ms, self.can_touch)
             self.sink.set_delay(self.audio_delay_ms)  # USB <-> Wi-Fi changes the delay
@@ -227,11 +227,27 @@ class DeviceSession:
         if self.conn and self.size:
             self.conn.hello(*self.size, self.ctl.cfg.fps, self.video_delay_ms, False)
 
-    def output_pos(self) -> tuple[int, int] | None:
-        for o in display.virtual_outputs():
-            if o["id"] == self.output_id:
-                return o["pos"]["x"], o["pos"]["y"]
+    def resolve_output(self) -> dict | None:
+        """KScreen renumbers outputs when another one goes away, but our monitor stays where we
+        put it: find it by id if that still matches its position, else by position."""
+        if self.output_id is None:
+            return None
+        outs = display.virtual_outputs()
+        for o in outs:
+            if o["id"] == self.output_id and (self.origin is None or
+                                              (o["pos"]["x"], o["pos"]["y"]) == tuple(self.origin)):
+                return o
+        if self.origin is not None:
+            for o in outs:
+                if (o["pos"]["x"], o["pos"]["y"]) == tuple(self.origin):
+                    log.debug("%s: monitor is now output %s", self.name, o["id"])
+                    self.output_id = o["id"]
+                    return o
         return None
+
+    def output_pos(self) -> tuple[int, int] | None:
+        o = self.resolve_output()
+        return (o["pos"]["x"], o["pos"]["y"]) if o else None
 
     # -- callbacks ------------------------------------------------------------
     def _on_frame(self, data, capture_ns, key):  # encoder thread

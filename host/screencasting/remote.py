@@ -83,9 +83,16 @@ class MprisPlayer:
         }
 
     def control(self, action: str, value=None):
+        def done(proxy, result):
+            try:
+                proxy.call_finish(result)
+            except GLib.Error as e:
+                log.debug("MPRIS %s: %s", self.name, e.message)
+
         def call(method, sig=None, args=None):
+            # an explicit callback: without one PyGObject returns an asyncio awaitable
             self.proxy.call(method, GLib.Variant(sig, args) if sig else None, Gio.DBusCallFlags.NONE,
-                            1000, None, None)
+                            1000, None, done)
         match action:
             case "playpause":
                 call("PlayPause")

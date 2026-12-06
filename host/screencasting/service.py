@@ -60,7 +60,8 @@ class HostService:
 
     def start(self):
         iface = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
-        self._reg = self.bus.register_object(OBJECT, iface, self._on_call, None, None)
+        register = getattr(self.bus, "register_object_with_closures2", None) or self.bus.register_object
+        self._reg = register(OBJECT, iface, self._on_call, None, None)
 
     def stop(self):
         if self._reg:

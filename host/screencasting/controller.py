@@ -232,6 +232,8 @@ class Controller:
         s.start_stream(done)
 
     def claimed_outputs(self) -> set[int]:
+        for s in self.sessions.values():
+            s.resolve_output()  # ids may have shifted since
         return {s.output_id for s in self.sessions.values() if s.output_id is not None}
 
     def retry(self):
@@ -245,12 +247,14 @@ class Controller:
 
     # -- windows & audio ----------------------------------------------------
     def _on_kwin_report(self, monitors):
-        by_output = {s.output_id: s for s in self.sessions.values() if s.output_id is not None}
+        by_origin = {tuple(s.origin): s for s in self.sessions.values() if s.origin is not None}
         owners = {}
         busy = set()
         for m in monitors:
-            out = display.find_by_pos(m.get("x"), m.get("y"))
-            s = by_output.get(out["id"]) if out else None
+            s = by_origin.get((m.get("x"), m.get("y")))
+            if s is None:  # the layout changed: fall back to the output id
+                out = display.find_by_pos(m.get("x"), m.get("y"))
+                s = next((x for x in self.sessions.values() if out and x.output_id == out["id"]), None)
             if s:
                 s.origin = (m.get("x"), m.get("y"))  # follows layout changes
                 for pid in m.get("pids", []):

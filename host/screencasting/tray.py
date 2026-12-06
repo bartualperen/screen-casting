@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialo
                              QFileDialog, QFormLayout, QHBoxLayout, QLabel, QMenu, QMessageBox,
                              QPushButton, QSlider, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from . import audio, desktop
+from . import __version__, audio, desktop
 from .controller import Controller
 from .i18n import _
 
@@ -50,7 +50,7 @@ class SettingsDialog(QDialog):
         super().__init__()
         self.ctl = ctl
         self.device = None  # None = defaults for all devices
-        self.setWindowTitle(f"Screen Casting — {_('Settings')}")
+        self.setWindowTitle(f"Screen Casting {__version__} — {_('Settings')}")
         self.setWindowIcon(QIcon(desktop.icon_path()))
         self.setMinimumWidth(560)
         self._save = QTimer(self, singleShot=True, interval=800, timeout=ctl.save)
@@ -110,13 +110,16 @@ class SettingsDialog(QDialog):
         launch = QCheckBox(_("Open the app when a device is plugged in (USB)"))
         launch.setChecked(ctl.cfg.launch_on_plug)
         launch.toggled.connect(lambda v: self._set_global("launch_on_plug", v))
+        touch = QCheckBox(_("Touching the device moves the pointer on its monitor (on reconnect)"))
+        touch.setChecked(ctl.cfg.touch_input)
+        touch.toggled.connect(lambda v: self._set_global("touch_input", v))
         wifi = QCheckBox(_("Allow devices over Wi-Fi (restart needed)"))
         wifi.setChecked(ctl.cfg.wifi_enabled)
         wifi.toggled.connect(lambda v: self._set_global("wifi_enabled", v))
         auto = QCheckBox(_("Start when I log in"))
         auto.setChecked(desktop.autostart_enabled())
         auto.toggled.connect(desktop.set_autostart)
-        for cb in (route, launch, wifi, auto):
+        for cb in (route, launch, touch, wifi, auto):
             root.addWidget(cb)
         root.addWidget(_hint(_("Shortcut: {key} sends the active window to the device and back. "
                                "Change it in System Settings → Shortcuts → KWin.", key=ctl.cfg.shortcut)))

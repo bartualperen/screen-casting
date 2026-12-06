@@ -45,6 +45,11 @@ class Hosts(context: Context) {
         prefs.edit().putString("hosts", j.toString()).apply()
     }
 
+    @Synchronized
+    fun forgetAll() {
+        prefs.edit().clear().apply()
+    }
+
     /** Fingerprint of the computer last seen over USB (its token is sent on the next USB connect). */
     var lastUsbFp: String?
         get() = prefs.getString("usb_fp", null)

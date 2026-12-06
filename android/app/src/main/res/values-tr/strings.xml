@@ -8,4 +8,8 @@
     <string name="denied">Bilgisayar bağlantıyı reddetti.</string>
     <string name="update_app">Bilgisayardaki sürüm için bu uygulamanın güncellenmesi gerekiyor.</string>
     <string name="nothing_playing">Şu an bir şey çalmıyor</string>
+    <string name="version_hint">Sürüm %1$s · seçenekler için uzun bas</string>
+    <string name="address_title">Bilgisayarın adresi</string>
+    <string name="address_message">Yalnızca bilgisayar kendiliğinden bulunamıyorsa gerekir. Yeniden aramak için boş bırak.</string>
+    <string name="forget_computers">Bilgisayarları unut</string>
 </resources>

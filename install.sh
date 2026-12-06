@@ -42,7 +42,7 @@ if ((${#missing[@]})); then
   echo "Missing dependencies:" >&2
   printf '  - %s\n' "${missing[@]}" >&2
   echo "On Ubuntu/Kubuntu: sudo apt install python3-gi gir1.2-gstreamer-1.0 python3-pyqt6 \\" >&2
-  echo "    gstreamer1.0-pipewire gstreamer1.0-plugins-bad gstreamer1.0-plugins-good pipewire-bin pulseaudio-utils" >&2
+  echo "    gstreamer1.0-pipewire gstreamer1.0-plugins-extra (or -bad on older releases) gstreamer1.0-plugins-good pipewire-bin pulseaudio-utils libkscreen-bin" >&2
   exit 1
 fi
 command -v adb >/dev/null || echo "note: adb not found - USB plug-and-play disabled (sudo apt install adb)"

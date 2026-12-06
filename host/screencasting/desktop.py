@@ -36,7 +36,7 @@ def desktop_entry(autostart: bool = False) -> str:
         "Comment[tr]=Telefonu veya tableti ikinci ekran olarak kullan; ses bilgisayarda kalır",
         f"Exec={launch_command()}",
         f"Icon={icon_path()}",
-        "Categories=AudioVideo;Video;Utility;",
+        "Categories=AudioVideo;Video;",
         "Keywords=cast;second screen;tablet;phone;android;",
         "StartupNotify=false",
     ]

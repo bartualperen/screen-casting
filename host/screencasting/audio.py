@@ -281,4 +281,10 @@ class StreamWatcher:
     def stop(self):
         if self.proc:
             self.proc.terminate()
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            if self.proc.stdout:
+                self.proc.stdout.close()
             self.proc = None

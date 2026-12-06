@@ -11,7 +11,8 @@ gi.require_version("Gst", "1.0")
 gi.require_version("Gio", "2.0")
 from gi.repository import GLib, Gst  # noqa: E402
 
-from .config import Config  # noqa: E402
+from . import __version__  # noqa: E402
+from .config import Config, cache_dir  # noqa: E402
 from .controller import Controller  # noqa: E402
 
 HELP = ("commands: d <ms> video delay | a <ms> audio offset | b <kbps> bitrate | s sync test | "
@@ -45,6 +46,33 @@ def _console(ctl: Controller, loop: GLib.MainLoop):
             print(HELP, flush=True)
 
 
+def _quiet_known_warnings():
+    """GStreamer/PipeWire threads pop a GLib main context they never pushed when the virtual
+    monitor is resized; PyGObject reports it as a Python warning. Harmless and outside our
+    code - hide just that one message."""
+    import warnings
+    warnings.filterwarnings("ignore", message=r".*g_main_context_pop_thread_default.*")
+
+
+def _setup_logging(verbose: bool):
+    """stderr (the journal when started from the menu) and a small rotating file for bug reports."""
+    from logging.handlers import RotatingFileHandler
+    fmt = logging.Formatter("%(asctime)s %(name)s: %(message)s", "%H:%M:%S")
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    err = logging.StreamHandler()
+    err.setFormatter(fmt)
+    root.addHandler(err)
+    try:
+        cache_dir().mkdir(parents=True, exist_ok=True)
+        f = RotatingFileHandler(cache_dir() / "host.log", maxBytes=1 << 20, backupCount=2)
+        f.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        root.addHandler(f)
+    except OSError:
+        pass
+    logging.getLogger(__name__).info("screen-casting %s", __version__)
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] in ("cast", "pause", "stop", "next", "prev", "seek", "status"):
         from .cli import main as cli_main
@@ -54,9 +82,10 @@ def main() -> int:
     ap.add_argument("--no-tray", action="store_true", help="run without the tray icon (console commands)")
     ap.add_argument("--sysmem", action="store_true", help="copy frames through system memory (if DMA-BUF fails)")
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--version", action="version", version=f"screen-casting {__version__}")
     args = ap.parse_args()
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
-                        format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
+    _setup_logging(args.verbose)
+    _quiet_known_warnings()
     Gst.init(None)
     ctl = Controller(Config.load(), sysmem=args.sysmem)
     if not ctl.service.claim():

@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0 \
+            gir1.2-gstreamer-1.0 gir1.2-gdkpixbuf-2.0 python3-pytest
+      - name: Unit tests
+        working-directory: host
+        run: python3 -m pytest -v tests
+      - name: Compile
+        run: python3 -m compileall -q host/screencasting
+      - name: Shell scripts
+        run: for f in install.sh uninstall.sh packaging/*.sh; do bash -n "$f"; done
+      - name: Debian package
+        run: ./packaging/build-deb.sh && dpkg-deb --info dist/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/*.deb
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Build
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: android/app/build/outputs/apk/*/*.apk

@@ -106,7 +106,9 @@ class Server:
         self.on_control = on_control or (lambda c, d: None)
         self.on_touch = on_touch or (lambda c, t: None)
         self.local_port, self.wifi_port, self.ssl_context = local_port, wifi_port, ssl_context
-        self.loop = asyncio.new_event_loop()
+        # a plain asyncio loop: with PyGObject's asyncio support active, new_event_loop() would
+        # hand out a GLib-based loop, which doesn't belong on this thread
+        self.loop = asyncio.SelectorEventLoop()
         self.conns: set[Conn] = set()
         self._servers = []
 
@@ -119,7 +121,8 @@ class Server:
         errors = []
 
         def run():
-            asyncio.set_event_loop(self.loop)
+            # no asyncio.set_event_loop(): with PyGObject's GLib loop policy installed it would
+            # push/pop GLib main contexts on this thread (GLib assertion warnings)
             try:
                 self.loop.run_until_complete(self._listen())
             except OSError as e:

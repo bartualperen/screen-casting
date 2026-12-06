@@ -22,6 +22,8 @@ _TR = {
     "Route audio of apps on the device automatically": "Cihazdaki uygulamaların sesini otomatik yönlendir",
     "Open the app when a device is plugged in (USB)": "Cihaz takılınca uygulamayı aç (USB)",
     "Start when I log in": "Oturum açılınca başlat",
+    "Touching the device moves the pointer on its monitor (on reconnect)":
+        "Cihaza dokunmak monitöründeki imleci kontrol etsin (yeniden bağlanınca)",
     "Close": "Kapat",
     "Every frame appears on the device this long after it was captured. "
     "Audio is delayed by the same amount so they stay in sync.":

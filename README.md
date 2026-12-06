@@ -10,13 +10,18 @@ in sync.
  app audio → "Screen Casting (delayed)" output → your speakers
 ```
 
+<p align="center">
+  <img src="docs/tablet-cast.jpg" width="49%" alt="A file cast to a tablet">
+  <img src="docs/tablet-remote.jpg" width="49%" alt="Remote controls over the picture">
+</p>
+
 **Key idea: fixed latency, not minimal latency.** The device shows every frame exactly *D* ms
 after the PC captured it (clocks are synced over the link), and the PC delays the audio of
 apps on the device by the same *D*. Picture and sound stay in sync on separate devices.
 
 ## Status
 
-Phase 4 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
+**v0.1.0** — first release. Phase 4 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
 device sized to its screen, several devices at once, casting (files and links from Dolphin,
 the tray or the command line), and a remote: what plays on the PC, its controls and the PC's
 volume, plus touch input on the device's monitor. KDE Plasma 6 (Wayland) only.
@@ -57,18 +62,24 @@ sudo apt install python3-gi gir1.2-gstreamer-1.0 python3-pyqt6 gstreamer1.0-pipe
 
 ## Install
 
-```bash
-./install.sh --autostart     # host: menu entry + `screen-casting` command, start at login
-```
+From the [releases](https://github.com/bartualperen/screen-casting/releases):
 
-Android app (JDK 17–24 for Gradle 8.14):
+- **PC (Debian/Ubuntu/Kubuntu)**: `sudo apt install ./screen-casting_<version>_all.deb`, then start
+  *Screen Casting* from the menu (*Settings → Start when I log in* if you like).
+- **PC (other distributions)**: unpack `screen-casting-<version>.tar.gz` and run
+  `./install.sh --autostart` (it checks the dependencies and installs for your user).
+- **Android**: install `screen-casting-<version>.apk` on the phone/tablet, e.g.
+  `adb install screen-casting-<version>.apk` (on Xiaomi/HyperOS enable *Developer options →
+  Install via USB* first), or copy it over and open it.
+
+From source:
 
 ```bash
-cd android && ./gradlew assembleDebug
+./install.sh --autostart                        # PC
+cd android && ./gradlew assembleDebug           # Android, needs JDK 17–24
 adb install -r app/build/outputs/apk/debug/app-debug.apk
+packaging/build-release.sh                      # everything for a release into dist/
 ```
-
-On Xiaomi/HyperOS enable *Developer options → Install via USB* first.
 
 ## Use
 
@@ -113,6 +124,19 @@ Without mDNS, start the app with an address:
 `adb shell am start -n dev.screencasting.client/.MainActivity --es host <PC IP>`.
 
 Console mode for debugging: `screen-casting --no-tray -v` (commands: `d <ms>`, `a <ms>`, `b <kbps>`, `s`, `w`, `q`).
+
+## Troubleshooting
+
+| Problem | Try |
+|---|---|
+| The device stays on "Waiting for the computer" over USB | USB debugging on and the computer allowed; `adb devices` must list it as `device`. A flaky cable or front-panel port shows up as `error -71` in `journalctl -k`. |
+| Not found on Wi-Fi | Same network; `avahi-daemon` running; port 27184/TCP open in the firewall. Long-press the waiting screen to type the computer's address. |
+| KDE asks for permission every time | Normal the first time per device; after that the permission is remembered. *System Settings → Privacy* can revoke it. |
+| Low frame rate | Compare device fps with *source* fps in `screen-casting --no-tray -v`: if the source is low, KWin draws the virtual monitor less often — usually when the PC is under heavy load. |
+| Sound before/after the picture | *Settings → Sync test*, then move *Audio offset*. Over Wi-Fi the *Video delay (Wi-Fi)* may need more headroom. |
+| YouTube links don't play | Update yt-dlp (`pipx install yt-dlp`); distribution packages are often too old. Details in `~/.cache/screen-casting/mpv-*.log`. |
+| The app stops on the device when the screen turns off (Xiaomi, Samsung…) | Disable battery optimization for Screen Casting and allow autostart in the phone's settings. |
+| Something else | `~/.cache/screen-casting/host.log` and `screen-casting --no-tray -v`. |
 
 ## Settings
 
@@ -189,7 +213,9 @@ Protocol: `[type u8][length u32][payload]`, see `host/screencasting/protocol.py`
 - ~~Phase 2~~: Wi-Fi (TLS, pairing, mDNS), per-device monitor size/scale, multiple devices.
 - ~~Phase 3~~: casting — files and links (mpv + yt-dlp), Dolphin menu, tray and CLI controls.
 - ~~Phase 4~~: remote — now playing (MPRIS + casts), controls, PC volume; touch as mouse.
-- **Phase 5**: polish, packaging, release builds.
+- ~~Phase 5~~: polish, .deb package, signed release APK, CI.
+- Ideas: adapt the bitrate to Wi-Fi conditions, HEVC, GNOME support, real touch events once
+  KDE's portal maps them to the stream.
 
 ## Türkçe özet
 

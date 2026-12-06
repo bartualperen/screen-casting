@@ -1,6 +1,9 @@
 package dev.screencasting.client
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.text.InputType
+import android.widget.EditText
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -80,7 +83,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
         }
         hosts = Hosts(this)
         deviceInfo = deviceInfo()
-        manualHost = intent.getStringExtra("host")
+        manualHost = intent.getStringExtra("host") ?: prefs.getString("manual_host", null)
         discovery = Discovery(this) { ui.post { showWaiting() } }
         buildUi()
         hideSystemUi()
@@ -195,6 +198,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
             setPadding(0, 24, 0, 0)
         }
         waiting.addView(hostList)
+        waiting.addView(TextView(this).apply {
+            text = getString(R.string.version_hint, BuildConfig.VERSION_NAME)
+            setTextColor(Color.rgb(60, 60, 60))
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setPadding(0, 32, 0, 0)
+        })
+        waiting.setOnLongClickListener { showConnectionDialog(); true }
         root.addView(waiting, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
@@ -329,6 +340,33 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
             }
         }
         waiting.visibility = View.VISIBLE
+    }
+
+    /** Long press on the idle screen: type the computer's address (when mDNS doesn't work on
+     *  the network) or forget all paired computers. */
+    private fun showConnectionDialog() {
+        val input = EditText(this).apply {
+            hint = "192.168.1.20"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(manualHost ?: "")
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.address_title)
+            .setMessage(R.string.address_message)
+            .setView(input)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val v = input.text.toString().trim().ifBlank { null }
+                manualHost = v
+                prefs.edit().putString("manual_host", v).apply()
+            }
+            .setNeutralButton(R.string.forget_computers) { _, _ ->
+                hosts.forgetAll()
+                manualHost = null
+                prefs.edit().remove("manual_host").apply()
+                showWaiting()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /** Moves the idle text a little every minute so the OLED doesn't burn in. */

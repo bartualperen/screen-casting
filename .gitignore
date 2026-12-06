@@ -12,3 +12,4 @@ android/.idea/
 *.iml
 *.apk
 *.aab
+dist/
