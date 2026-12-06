@@ -135,3 +135,7 @@ sağlar. Cihaz her kareyi yakalandıktan tam *D* ms sonra gösterir, bilgisayar 
 sesini aynı *D* kadar geciktirir; görüntü ve ses senkron kalır. Kurulum: `./install.sh --autostart`,
 Android uygulaması için `android/` klasöründe `./gradlew assembleDebug`. Kısayol: **Meta+Shift+C**
 etkin pencereyi cihaza gönderir/geri alır. Senkron ayarı: *Ayarlar → Senkron testi*.
+
+## License
+
+[MIT](LICENSE)
