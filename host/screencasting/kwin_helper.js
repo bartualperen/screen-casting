@@ -102,6 +102,18 @@ workspace.screensChanged.connect(report);
 for (const w of workspace.windowList()) watch(w);
 if (workspace.activeWindow && workspace.activeWindow.normalWindow) lastNormal = workspace.activeWindow;
 
+// Cursor position while it is on a device monitor (the host only clicks after this confirms
+// that an emulated pointer move really landed there).
+let cursorInside = false;
+workspace.cursorPosChanged.connect(() => {
+    const p = workspace.cursorPos;
+    const inside = deviceOutputs().some(o => p.x >= o.geometry.x && p.x < o.geometry.x + o.geometry.width &&
+                                             p.y >= o.geometry.y && p.y < o.geometry.y + o.geometry.height);
+    if (inside) callDBus(SERVICE, OBJECT, IFACE, "Cursor", JSON.stringify({ x: p.x, y: p.y }));
+    else if (cursorInside) callDBus(SERVICE, OBJECT, IFACE, "Cursor", "{}");
+    cursorInside = inside;
+});
+
 registerShortcut("ScreenCastingToggle", "Screen Casting: move window to the next device / back",
                  "%SHORTCUT%", cycle);
 report();

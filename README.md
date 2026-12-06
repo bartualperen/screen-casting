@@ -16,9 +16,10 @@ apps on the device by the same *D*. Picture and sound stay in sync on separate d
 
 ## Status
 
-Phase 3 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
-device sized to its screen, several devices at once, and casting: send a file or a link to a
-device from Dolphin, the tray or the command line. KDE Plasma 6 (Wayland) only.
+Phase 4 — USB and Wi-Fi (encrypted, paired, found automatically), one virtual monitor per
+device sized to its screen, several devices at once, casting (files and links from Dolphin,
+the tray or the command line), and a remote: what plays on the PC, its controls and the PC's
+volume, plus touch input on the device's monitor. KDE Plasma 6 (Wayland) only.
 
 Tested with a Redmi Note 11 (Android 13) and a Galaxy Tab A7 Lite (Android 14).
 
@@ -97,6 +98,14 @@ screen-casting pause | stop | next | prev | seek -10 | status
 It plays in mpv, full screen on that device, with its sound on the device's delayed output.
 Links are limited to the device's screen height (e.g. 800p on an 800-pixel tablet).
 
+**Remote**: when nothing is on the device's monitor, the device shows what plays on the PC
+(any MPRIS player — browsers, music players — and casts) with play/pause, previous/next,
+seeking, the PC's volume and mute; tap the player name to switch players. While a window is
+shown, tap **⋯** (top right) for the same controls as a bar over the picture.
+
+**Touch**: with `touch_input` on (default), one finger works as a mouse on that monitor (tap =
+click, drag = drag) and two fingers scroll. KDE asks once to allow remote control.
+
 **Calibrate once**: *Settings → Sync test* shows a flash with a beep on the device. If the beep
 comes first, raise *Audio offset*; if it comes late, lower it. Changes apply live.
 
@@ -124,6 +133,7 @@ and scale can be overridden per device (`devices.json`, or pick the device in th
 | `scale` | 0 | KDE scale of the monitor; 0 = auto (readable at handheld distance) |
 | `wifi_enabled` | true | accept paired devices over Wi-Fi (port 27184, TLS) and announce with mDNS |
 | `shortcut` | `Meta+Shift+C` | default for the KWin shortcut (rebind in System Settings) |
+| `touch_input` | true | touches on the device control the pointer on its monitor |
 
 ## How it works
 
@@ -134,6 +144,8 @@ and scale can be overridden per device (`devices.json`, or pick the device in th
   `server.py` (asyncio) sends access units with their capture timestamps — plain TCP on
   localhost:27183 for USB, TLS on :27184 for Wi-Fi — and answers clock-sync pings;
   `security.py` keeps the TLS identity and paired devices, `mdns.py` announces the service;
+  `remote.py` follows MPRIS players and the default output's volume (`wpctl`) and scales album
+  art; `touchmouse.py` turns touches into pointer events through the RemoteDesktop portal;
   `cast.py` runs one mpv per device (JSON IPC), `service.py` is the app's D-Bus API used by
   the KWin script and by `cli.py` (`screen-casting cast …`, Dolphin's service menu); `audio.py` runs a PipeWire filter-chain `delay` (changed live with
   `pw-cli set-param`) and routes streams by `target.object` metadata; `kwin_helper.js` reports
@@ -141,6 +153,7 @@ and scale can be overridden per device (`devices.json`, or pick the device in th
   starts the app when a device is plugged in.
 - **android/** (Kotlin, no dependencies): `Link.kt` (TCP/TLS with certificate pinning,
   NTP-style clock sync), `Discovery.kt` (mDNS), `Hosts.kt` (paired computers),
+  `RemotePanel.kt` (now playing, controls, volume),
   `VideoPlayer.kt` (MediaCodec; compressed frames wait in a jitter buffer and decoded frames are
   scheduled with `releaseOutputBuffer(index, timestamp)`), `MainActivity.kt` (full screen,
   OLED-friendly idle screen, picks a 60 Hz display mode).
@@ -160,6 +173,10 @@ Protocol: `[type u8][length u32][payload]`, see `host/screencasting/protocol.py`
 ## Known limitations
 
 - KDE Plasma only (KWin script + KDE's virtual monitor and custom modes).
+- Touch is emulated as a mouse: KDE's RemoteDesktop portal ignores the stream for touch events
+  (they land at workspace coordinates) but maps absolute pointer motion to the stream's monitor.
+  A click is only sent after KWin reports the cursor exactly where it was moved on the device's
+  monitor; otherwise touch input switches itself off.
 - KWin draws virtual monitors less often when the system is heavily loaded (seen: 60 → 30/15 fps
   with swap pressure); the stats show the source fps next to the device fps.
 - Audio routing follows window PIDs: an app with windows both on the PC and on the device
@@ -171,7 +188,7 @@ Protocol: `[type u8][length u32][payload]`, see `host/screencasting/protocol.py`
 
 - ~~Phase 2~~: Wi-Fi (TLS, pairing, mDNS), per-device monitor size/scale, multiple devices.
 - ~~Phase 3~~: casting — files and links (mpv + yt-dlp), Dolphin menu, tray and CLI controls.
-- **Phase 4**: remote mode — now playing (MPRIS), volume, touch as mouse.
+- ~~Phase 4~~: remote — now playing (MPRIS + casts), controls, PC volume; touch as mouse.
 - **Phase 5**: polish, packaging, release builds.
 
 ## Türkçe özet
@@ -184,7 +201,10 @@ etkin pencereyi cihaza gönderir/geri alır. Senkron ayarı: *Ayarlar → Senkro
 USB ile bağlanan cihaz sonra Wi-Fi'dan kendiliğinden bağlanır; yeni cihazda iki ekrandaki 6 haneli
 kodu karşılaştırıp bilgisayarda onaylarsın. Birden fazla cihaz desteklenir. Yayın: Dolphin'de
 sağ tık → *Cihaza yayınla*, tepsiden *Panodaki bağlantıyı yayınla* ya da
-`screen-casting cast dosya.mkv`; oynatma cihazda tam ekran, ses bilgisayarda senkron.
+`screen-casting cast dosya.mkv`; oynatma cihazda tam ekran, ses bilgisayarda senkron. Kumanda:
+cihazın monitöründe pencere yokken bilgisayarda çalan şey (oynat/duraklat, sarma, ses seviyesi)
+tam ekran görünür; pencere varken sağ üstteki **⋯** aynı kontrolleri açar. Dokunma: tek parmak
+fare gibi (dokun = tıkla, sürükle), iki parmak kaydırır.
 
 ## License
 

@@ -19,6 +19,7 @@ XML = f"""
 <node>
   <interface name="{IFACE}">
     <method name="WindowsOnDevices"><arg type="s" name="json" direction="in"/></method>
+    <method name="Cursor"><arg type="s" name="json" direction="in"/></method>
     <method name="Cast">
       <arg type="as" name="sources" direction="in"/>
       <arg type="s" name="device" direction="in"/>

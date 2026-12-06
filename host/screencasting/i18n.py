@@ -66,6 +66,8 @@ _TR = {
     "Forward 30 s": "30 sn ileri",
     "Next": "Sonraki",
     "Stop": "Durdur",
+    "Touch input is off for {name}: the pointer did not land on its monitor.":
+        "{name} için dokunma kapatıldı: imleç cihazın monitörüne gitmedi.",
     "Could not play it on {name}: {err}. Links may need a newer yt-dlp; details in {log}.":
         "{name} üzerinde oynatılamadı: {err}. Bağlantılar için daha yeni bir yt-dlp gerekebilir; ayrıntılar: {log}.",
 }

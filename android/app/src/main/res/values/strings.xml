@@ -9,4 +9,5 @@
     <string name="denied">The computer declined the connection.</string>
     <string name="update_app">The computer needs a newer version of this app.</string>
     <string name="stats" translatable="false">%1$d fps | net %2$.1f | decode %3$.1f ms\nON SCREEN %4$.1f ms (p95 %5$.1f) target %6$d\nlate %7$d | rtt %8$.1f\n%9$s</string>
+    <string name="nothing_playing">Nothing is playing</string>
 </resources>

@@ -160,5 +160,59 @@ class CastTest(unittest.TestCase):
         self.assertIn("Name=Tablet", text)
 
 
+class FakeMonitor:
+    def __init__(self):
+        self.calls = []
+
+    def pointer_move(self, x, y):
+        self.calls.append(("move", round(x), round(y)))
+
+    def pointer_button(self, b, pressed):
+        self.calls.append(("press" if pressed else "release",))
+
+    def pointer_axis(self, dx, dy):
+        self.calls.append(("scroll", round(dy)))
+
+
+class TouchMouseTest(unittest.TestCase):
+    def setUp(self):
+        from screencasting.touchmouse import TouchMouse
+        self.mon = FakeMonitor()
+        self.tm = TouchMouse(self.mon, lambda: (1000, 0))
+        self.tm._arm_timeout = lambda: None  # no main loop in tests
+
+    def test_click_only_after_kwin_confirms_position(self):
+        self.tm.touch(0, 0, 100, 50)
+        self.assertEqual(self.mon.calls, [("move", 100, 50)])
+        self.tm.cursor(400, 50)              # cursor somewhere else: no click
+        self.assertEqual(self.mon.calls, [("move", 100, 50)])
+        self.tm.cursor(1100, 50)             # landed on our monitor
+        self.tm.touch(2, 0, 100, 50)
+        self.assertEqual(self.mon.calls[1:], [("press",), ("release",)])
+
+    def test_quick_tap_clicks_when_confirmed_later(self):
+        self.tm.touch(0, 0, 10, 10)
+        self.tm.touch(2, 0, 10, 10)
+        self.tm.cursor(1010, 10)
+        self.assertEqual(self.mon.calls, [("move", 10, 10), ("press",), ("release",)])
+
+    def test_same_spot_again_needs_no_new_report(self):
+        self.tm.touch(0, 0, 10, 10)
+        self.tm.cursor(1010, 10)
+        self.tm.touch(2, 0, 10, 10)
+        self.mon.calls.clear()
+        self.tm.touch(0, 0, 10, 10)  # KWin sends nothing: the cursor did not move
+        self.tm.touch(2, 0, 10, 10)
+        self.assertEqual(self.mon.calls, [("move", 10, 10), ("press",), ("release",)])
+
+    def test_two_fingers_scroll(self):
+        self.tm.touch(0, 0, 100, 100)
+        self.tm.touch(0, 1, 200, 100)
+        self.tm.touch(1, 0, 100, 80)
+        self.tm.touch(1, 1, 200, 80)
+        self.assertIn(("scroll", 10), self.mon.calls)
+        self.assertNotIn(("press",), self.mon.calls)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@ import socket
 
 from gi.repository import GLib
 
-from . import audio, desktop, display, synctest
+from . import audio, desktop, display, remote, synctest
 from . import protocol as P
 from .adb import AdbWatcher
 from .config import Config
@@ -41,7 +41,8 @@ class Controller:
 
         wifi = cfg.wifi_enabled
         self.server = Server(main_thread(self._on_info), main_thread(self._on_stats),
-                             main_thread(self._on_disconnect), local_port=cfg.port,
+                             main_thread(self._on_disconnect), main_thread(self._on_control),
+                             main_thread(self._on_touch), local_port=cfg.port,
                              wifi_port=cfg.wifi_port if wifi else None,
                              ssl_context=self.identity.server_context() if wifi else None)
         self.announcer = Announcer(cfg.wifi_port, self.identity.fingerprint) if wifi else None
@@ -52,8 +53,12 @@ class Controller:
         self.service.handle("Cast", lambda sources, device, append: self.cast(list(sources), device, append))
         self.service.handle("Control", lambda action, device: self.control(action, device))
         self.service.handle("Status", self.status_json)
+        self.service.handle("Cursor", self._on_cursor)
         self.kwin = KWinBridge(self.service, self._on_kwin_report, cfg.shortcut)
         self.last_cast: str | None = None
+        self.mpris = remote.Mpris(self.remote_changed)
+        self.art = remote.ArtCache(self.remote_changed)
+        self._remote_timer = None
         self.adb = AdbWatcher(cfg.port, lambda: self.cfg.launch_on_plug, main_thread(self._on_adb))
         self._queue: list[DeviceSession] = []
         self._starting = False
@@ -69,6 +74,11 @@ class Controller:
         self.kwin.start()
         self.watcher.start()
         self.adb.start()
+        try:
+            self.mpris.start()
+        except GLib.Error as e:
+            log.warning("MPRIS unavailable: %s", e.message)
+        GLib.timeout_add(1000, self._remote_tick)
         self.update_service_menu()
         self.changed()
 
@@ -237,13 +247,24 @@ class Controller:
     def _on_kwin_report(self, monitors):
         by_output = {s.output_id: s for s in self.sessions.values() if s.output_id is not None}
         owners = {}
+        busy = set()
         for m in monitors:
             out = display.find_by_pos(m.get("x"), m.get("y"))
             s = by_output.get(out["id"]) if out else None
             if s:
+                s.origin = (m.get("x"), m.get("y"))  # follows layout changes
                 for pid in m.get("pids", []):
                     owners[int(pid)] = s.sink.name
+                if m.get("pids"):
+                    busy.add(s.id)
         self.router.owners = owners
+        changed = False
+        for s in self.sessions.values():
+            if s.has_windows != (s.id in busy):
+                s.has_windows = s.id in busy
+                changed = True
+        if changed:
+            self.remote_changed()
         self.refresh_routes()
 
     def refresh_routes(self):
@@ -262,6 +283,100 @@ class Controller:
 
     def send_active_window(self):
         self.kwin.toggle_active_window()
+
+    # -- remote control ------------------------------------------------------------
+    def remote_changed(self):
+        """Something the remote shows changed: push soon (debounced)."""
+        if self._remote_timer is None:
+            self._remote_timer = GLib.timeout_add(150, self._push_remote_now)
+
+    def _push_remote_now(self):
+        self._remote_timer = None
+        self.push_remote()
+        return False
+
+    def _remote_tick(self):
+        self.push_remote()
+        return True
+
+    def remote_state(self, s: DeviceSession, vol: tuple[float, bool]) -> dict:
+        players = [{"id": "mpris:" + p.name, "name": p.identity} for p in self.mpris.players.values()]
+        player = None
+        if s.cast.active:
+            players.insert(0, {"id": "cast", "name": "Screen Casting"})
+            if s.remote_player in (None, "cast"):
+                t, d = s.cast.progress()
+                player = {"id": "cast", "name": "Screen Casting", "title": s.cast.title, "artist": "",
+                          "status": "Paused" if s.cast.paused else "Playing", "position_ms": int(t * 1000),
+                          "length_ms": int(d * 1000), "can_next": s.cast.playlist_count > 1,
+                          "can_prev": s.cast.playlist_count > 1, "can_seek": d > 0, "art_url": ""}
+        if player is None:
+            p = self.mpris.pick(s.remote_player)
+            player = p.state() if p else None
+        art = self.art.get(player.get("art_url", "")) if player else None
+        if player:
+            player["art"] = art[0] if art else ""
+            player.pop("art_url", None)
+        return {"players": players, "player": player, "volume": {"level": round(vol[0], 2), "muted": vol[1]},
+                "screen_empty": not s.has_windows}
+
+    def push_remote(self):
+        targets = [s for s in self.sessions.values() if s.conn and s.conn.ready]
+        if not targets:
+            return
+        vol = remote.volume()
+        for s in targets:
+            st = self.remote_state(s, vol)
+            raw = json.dumps(st, sort_keys=True)
+            playing = (st["player"] or {}).get("status") == "Playing"
+            if raw != s.remote_last or playing:  # positions move while playing
+                s.remote_last = raw
+                s.conn.send(P.T_REMOTE, st)
+            art_id = (st["player"] or {}).get("art")
+            if art_id and art_id not in s.conn.sent_art:
+                for _url, (aid, jpeg) in self.art.ready.items():
+                    if aid == art_id:
+                        s.conn.send_raw(P.art(aid, jpeg))
+                        s.conn.sent_art.add(aid)
+                        break
+
+    def _on_control(self, conn, msg: dict):
+        s = self.sessions.get(conn.device_id)
+        if not s or s.conn is not conn:
+            return
+        action, value = msg.get("action"), msg.get("value")
+        if action == "volume" and value is not None:
+            remote.set_volume(float(value))
+        elif action == "mute":
+            remote.toggle_mute()
+        elif action == "select":
+            s.remote_player = value or None
+        elif action in ("playpause", "next", "prev", "seek"):
+            use_cast = s.cast.active and s.remote_player in (None, "cast")
+            if use_cast:
+                if action == "seek":
+                    s.cast.control("seek_to", float(value or 0) / 1000)
+                else:
+                    s.cast.control({"playpause": "pause"}.get(action, action))
+            else:
+                p = self.mpris.pick(s.remote_player)
+                if p:
+                    p.control(action, value)
+        self.remote_changed()
+
+    def _on_cursor(self, raw: str):
+        try:
+            c = json.loads(raw)
+        except ValueError:
+            return
+        for s in self.sessions.values():
+            if s.mouse:
+                s.mouse.cursor(c.get("x"), c.get("y"))
+
+    def _on_touch(self, conn, t):
+        s = self.sessions.get(conn.device_id)
+        if s and s.conn is conn:
+            s.touch(*t)
 
     # -- casting -----------------------------------------------------------------
     def pick_session(self, device: str = "") -> DeviceSession | None:

@@ -38,6 +38,8 @@ class Link(
         fun onPairCode(code: String, hostCode: String)
         fun onPaired(hostName: String)
         fun onDenied()
+        fun onRemote(state: JSONObject)
+        fun onArt(id: String, jpeg: ByteArray)
     }
 
     class Frame(val data: ByteArray, val captureHostNs: Long, val key: Boolean, val arrivalNs: Long)
@@ -51,10 +53,18 @@ class Link(
         const val T_PAIR = 0x04
         const val T_PAIRED = 0x05
         const val T_DENIED = 0x06
+        const val T_REMOTE = 0x07
+        const val T_ART = 0x08
         const val T_PING = 0x10
         const val T_PONG = 0x11
         const val T_STATS = 0x12
         const val T_INFO = 0x13
+        const val T_CONTROL = 0x14
+        const val T_TOUCH = 0x15
+        const val TOUCH_DOWN = 0
+        const val TOUCH_MOVE = 1
+        const val TOUCH_UP = 2
+        const val TOUCH_CANCEL = 3
     }
 
     /** host clock - device clock (ns), from the sample with the lowest round trip. */
@@ -86,6 +96,20 @@ class Link(
     fun sendStats(j: JSONObject) {
         val b = j.toString().toByteArray()
         if (!bg.isShutdown) bg.execute { send(T_STATS, b) }
+    }
+
+    /** Remote buttons: action ("playpause", "next", "prev", "seek", "volume", "mute", "select"). */
+    fun sendControl(action: String, value: Any?) {
+        val j = JSONObject().put("action", action)
+        if (value != null) j.put("value", value)
+        val b = j.toString().toByteArray()
+        if (!bg.isShutdown) bg.execute { send(T_CONTROL, b) }
+    }
+
+    /** Touch on the picture, x/y in 0..1. Safe to call from the UI thread. */
+    fun sendTouch(action: Int, slot: Int, x: Float, y: Float) {
+        val b = ByteBuffer.allocate(10).put(action.toByte()).put(slot.toByte()).putFloat(x).putFloat(y).array()
+        if (!bg.isShutdown) bg.execute { send(T_TOUCH, b) }
     }
 
     /** Connects and runs until the connection ends. Returns true if the host talked to us. */
@@ -158,6 +182,12 @@ class Link(
                     val t2 = inp.readLong()
                     onPong(t0, t1, t2, System.nanoTime())
                 }
+                T_ART -> {
+                    val idLen = inp.readUnsignedByte()
+                    val id = ByteArray(idLen).also { inp.readFully(it) }
+                    val jpeg = ByteArray(len - 1 - idLen).also { inp.readFully(it) }
+                    listener.onArt(String(id), jpeg)
+                }
                 else -> {
                     val b = ByteArray(len)
                     inp.readFully(b)
@@ -169,6 +199,7 @@ class Link(
                             Hosts.pairingCode(serverFp ?: "", deviceInfo.getString("id"), nonce), j.optString("code"))
                         T_PAIRED -> onPaired(j)
                         T_DENIED -> { listener.onDenied(); return }
+                        T_REMOTE -> listener.onRemote(j)
                     }
                 }
             }

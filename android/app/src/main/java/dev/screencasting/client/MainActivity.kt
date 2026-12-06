@@ -2,6 +2,7 @@ package dev.screencasting.client
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -14,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -38,6 +40,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
     private lateinit var waitingText: TextView
     private lateinit var codeText: TextView
     private lateinit var hostList: LinearLayout
+    private lateinit var remote: RemotePanel
+    private lateinit var menuButton: TextView
     private val ui = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("ui", Context.MODE_PRIVATE) }
     private lateinit var hosts: Hosts
@@ -52,6 +56,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
     @Volatile private var delayMs = 0
     private val pairRequest = AtomicReference<Discovery.Found?>(null)
     private var manualHost: String? = null
+    @Volatile private var touchEnabled = false
+    private var screenEmpty = false
+    private var overlayShown = false
     private var wifiLock: WifiManager.WifiLock? = null
 
     companion object {
@@ -133,6 +140,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
         link = null
         ui.post {
             hello = null
+            touchEnabled = false
+            screenEmpty = false
+            overlayShown = false
+            updateViews()
             dropPlayer()
             surfaceView.visibility = View.GONE
             statsView.visibility = View.GONE
@@ -198,15 +209,93 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
         root.addView(statsView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
 
-        surfaceView.setOnClickListener {
+        remote = RemotePanel(this) { action, value ->
+            link?.sendControl(action, value)
+            scheduleOverlayHide()
+        }.apply { visibility = View.GONE }
+        root.addView(remote, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        remote.statsButton.setOnClickListener {
             val show = statsView.visibility != View.VISIBLE
             statsView.visibility = if (show) View.VISIBLE else View.GONE
             prefs.edit().putBoolean("stats", show).apply()
         }
+        menuButton = TextView(this).apply {
+            text = "⋯"
+            textSize = 26f
+            setTextColor(Color.WHITE)
+            alpha = 0.35f
+            setPadding(36, 8, 36, 8)
+            visibility = View.GONE
+            setOnClickListener { toggleOverlay() }
+        }
+        root.addView(menuButton, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
+        statsView.bringToFront()
+        surfaceView.setOnTouchListener { v, e -> onVideoTouch(v, e) }
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> hello?.let { fitSurface(it) } }
         setContentView(root)
         surfaceView.holder.addCallback(this)
         showWaiting()
+    }
+
+    /** Touch input: fingers on the picture become touches on the computer's monitor.
+     *  Without it (or when the computer didn't allow it) a tap shows the controls. */
+    private fun onVideoTouch(v: View, e: MotionEvent): Boolean {
+        val l = link
+        if (!touchEnabled || l == null) {
+            if (e.actionMasked == MotionEvent.ACTION_UP) toggleOverlay()
+            return true
+        }
+        val w = v.width.toFloat().coerceAtLeast(1f)
+        val h = v.height.toFloat().coerceAtLeast(1f)
+        fun send(action: Int, i: Int) = l.sendTouch(action, e.getPointerId(i) and 0xff, e.getX(i) / w, e.getY(i) / h)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> send(Link.TOUCH_DOWN, e.actionIndex)
+            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) send(Link.TOUCH_MOVE, i)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> send(Link.TOUCH_UP, e.actionIndex)
+            MotionEvent.ACTION_CANCEL -> for (i in 0 until e.pointerCount) send(Link.TOUCH_CANCEL, i)
+        }
+        return true
+    }
+
+    private val hideOverlay = Runnable { overlayShown = false; updateViews() }
+
+    private fun scheduleOverlayHide() {
+        ui.removeCallbacks(hideOverlay)
+        if (overlayShown) ui.postDelayed(hideOverlay, 6000)
+    }
+
+    private fun toggleOverlay() {
+        overlayShown = !overlayShown
+        updateViews()
+        scheduleOverlayHide()
+    }
+
+    /** Video / full-screen remote (nothing on the monitor) / video with the controls on top. */
+    private fun updateViews() {
+        if (hello == null) {
+            remote.visibility = View.GONE
+            menuButton.visibility = View.GONE
+            return
+        }
+        when {
+            screenEmpty -> {
+                remote.overlay = false
+                remote.visibility = View.VISIBLE
+                menuButton.visibility = View.GONE
+            }
+            overlayShown -> {
+                remote.overlay = true
+                remote.visibility = View.VISIBLE
+                menuButton.visibility = View.GONE
+            }
+            else -> {
+                remote.visibility = View.GONE
+                menuButton.visibility = if (touchEnabled) View.VISIBLE else View.GONE
+            }
+        }
+        statsView.bringToFront()
     }
 
     /** Idle screen: status, and the unpaired computers found on Wi-Fi (tap to pair). */
@@ -405,6 +494,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
         }
         dropPlayer()
         hello = info
+        touchEnabled = info.optBoolean("touch", false)
         delayMs = info.optInt("delay_ms", 0)
         ui.post {
             keepScreenOn(true)
@@ -414,6 +504,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
             codeText.visibility = View.GONE
             surfaceView.visibility = View.VISIBLE
             statsView.visibility = if (prefs.getBoolean("stats", false)) View.VISIBLE else View.GONE
+            updateViews()
             ensurePlayer()
         }
     }
@@ -442,6 +533,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Link.Listener {
 
     override fun onPaired(hostName: String) {
         ui.post { codeText.visibility = View.GONE }
+    }
+
+    override fun onRemote(state: JSONObject) {
+        ui.post {
+            remote.update(state)
+            val empty = state.optBoolean("screen_empty", false)
+            if (empty != screenEmpty) {
+                screenEmpty = empty
+                updateViews()
+            }
+        }
+    }
+
+    override fun onArt(id: String, jpeg: ByteArray) {
+        val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return
+        ui.post { remote.setArt(id, bmp) }
     }
 
     override fun onDenied() {

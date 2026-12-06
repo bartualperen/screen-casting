@@ -44,6 +44,8 @@ class Config:
     wifi_enabled: bool = True
     wifi_port: int = WIFI_PORT
     shortcut: str = "Meta+Shift+C"
+    # Touches on the device act as a touchscreen on its monitor (asks KDE for remote control once).
+    touch_input: bool = True
 
     @property
     def audio_delay_ms(self) -> int:

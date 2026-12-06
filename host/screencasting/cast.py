@@ -182,6 +182,10 @@ class CastPlayer:
     def paused(self) -> bool:
         return bool(self.mpv and self.mpv.state.get("pause"))
 
+    @property
+    def playlist_count(self) -> int:
+        return int(self.mpv.state.get("playlist-count") or 0) if self.mpv else 0
+
     def progress(self) -> tuple[float, float]:
         st = self.mpv.state if self.mpv else {}
         return float(st.get("time-pos") or 0), float(st.get("duration") or 0)
@@ -225,6 +229,8 @@ class CastPlayer:
                 self.mpv.command("playlist-prev")
             case "seek":
                 self.mpv.command("seek", arg, "relative")
+            case "seek_to":
+                self.mpv.command("seek", arg, "absolute")
             case _:
                 return f"unknown action {action}"
         return "ok"

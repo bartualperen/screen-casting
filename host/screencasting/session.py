@@ -11,6 +11,7 @@ from .cast import CastPlayer
 from .encoder import Encoder
 from .i18n import _
 from .portal import VirtualMonitor
+from .touchmouse import TouchMouse
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,12 @@ class DeviceSession:
         self.encoder = Encoder(self._on_frame, self._on_encoder_error, main_thread(self._on_size))
         self.sink = DelaySink(f"{SINK_PREFIX}_{index}", _("Screen Casting – {name} (delayed)", name=self.name))
         self.cast = CastPlayer(self)
+        self.has_windows = False      # something is shown on its monitor (else: remote panel)
+        self.logical: tuple[float, float] | None = None  # monitor size in logical pixels
+        self.origin: tuple[int, int] | None = None  # monitor position in the layout
+        self.mouse: TouchMouse | None = None
+        self.remote_player = None     # player picked on the device ("cast", "mpris:<name>")
+        self.remote_last = None       # last state sent
         self._teardown = None
         self._hello_timer = None
         self._fps_mark = (time.monotonic(), 0)
@@ -96,6 +103,8 @@ class DeviceSession:
         scale = self.target_scale(w)
         log.info("%s: monitor %dx%d at scale %g", self.name, w, h, scale)
         display.configure(self.output_id, w, h, scale)
+        self.logical = (w / scale, h / scale)
+        self.origin = self.output_pos()
 
     # -- connection -----------------------------------------------------------
     def attach(self, conn):
@@ -109,7 +118,7 @@ class DeviceSession:
         if self.state == STREAMING and self.size:
             if self.output_id is not None and display.current_size(self.output_id) != self.target_size():
                 self._configure_output()  # e.g. the app now reports a different screen
-            conn.hello(*self.size, self.ctl.cfg.fps, self.video_delay_ms)
+            conn.hello(*self.size, self.ctl.cfg.fps, self.video_delay_ms, self.can_touch)
             self.sink.set_delay(self.audio_delay_ms)  # USB <-> Wi-Fi changes the delay
         elif self.state == IDLE:
             self.ctl.queue_start(self)
@@ -143,10 +152,12 @@ class DeviceSession:
         self.ctl.changed()
         stored = self.ctl.store.get(self.id)
         before = {o["id"] for o in display.virtual_outputs()}
-        self.monitor = VirtualMonitor()
+        self.monitor = VirtualMonitor(remote=bool(self.ctl.cfg.touch_input))
         self.monitor.on_closed = self._on_monitor_closed
 
-        def ready(fd, node, _props, token):
+        def ready(fd, node, props, token):
+            if self.monitor.can_input:
+                self.mouse = TouchMouse(self.monitor, lambda: self.origin, self._touch_failed)
             if token:
                 stored["restore_token"] = token
                 self.ctl.store.save()
@@ -193,8 +204,28 @@ class DeviceSession:
         self.sink.stop()
         self.output_id = None
         self.size = None
+        self.has_windows = False
+        self.remote_last = None
+        self.mouse = None
+        self.origin = None
         self.state = IDLE
         self.ctl.changed()
+
+    @property
+    def can_touch(self) -> bool:
+        return bool(self.monitor and self.monitor.can_input and self.mouse and not self.mouse.disabled)
+
+    def touch(self, action: int, slot: int, x: float, y: float):
+        """x, y in 0..1 of the picture -> logical coordinates on this monitor."""
+        if self.can_touch and self.logical:
+            w, h = self.logical
+            self.mouse.touch(action, slot, min(max(x, 0.0), 1.0) * w, min(max(y, 0.0), 1.0) * h)
+
+    def _touch_failed(self):
+        self.ctl.notify(_("Screen Casting"), _("Touch input is off for {name}: the pointer did not land on "
+                                               "its monitor.", name=self.name))
+        if self.conn and self.size:
+            self.conn.hello(*self.size, self.ctl.cfg.fps, self.video_delay_ms, False)
 
     def output_pos(self) -> tuple[int, int] | None:
         for o in display.virtual_outputs():
@@ -223,7 +254,7 @@ class DeviceSession:
     def _send_hello(self):
         self._hello_timer = None
         if self.conn and self.size:
-            self.conn.hello(*self.size, self.ctl.cfg.fps, self.video_delay_ms)
+            self.conn.hello(*self.size, self.ctl.cfg.fps, self.video_delay_ms, self.can_touch)
         return False
 
     def _on_encoder_error(self, msg):

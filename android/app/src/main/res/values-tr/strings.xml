@@ -7,4 +7,5 @@
     <string name="pair_confirm">Bu kodu bilgisayarda onayla:</string>
     <string name="denied">Bilgisayar bağlantıyı reddetti.</string>
     <string name="update_app">Bilgisayardaki sürüm için bu uygulamanın güncellenmesi gerekiyor.</string>
+    <string name="nothing_playing">Şu an bir şey çalmıyor</string>
 </resources>

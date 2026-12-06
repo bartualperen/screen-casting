@@ -7,7 +7,9 @@ Connection flow:
   host   -> PAIR {code}            (Wi-Fi, unknown device: confirm the code on both screens)
   host   -> PAIRED {token, fp}     (after approval, or right away over USB)
   host   -> DENIED                 (and closes)
-  host   -> HELLO {v, w, h, fps, delay_ms}, then VIDEO frames
+  host   -> HELLO {v, w, h, fps, delay_ms, touch}, then VIDEO frames
+  host   -> REMOTE {...} once a second (now playing, volume), ART when the cover changes
+  device -> CONTROL {action, ...} (remote buttons), TOUCH (touch input on the video)
 """
 import hashlib
 import struct
@@ -23,6 +25,10 @@ T_CONFIG = 0x03  # host -> device  JSON {delay_ms}
 T_PAIR = 0x04    # host -> device  JSON {code}
 T_PAIRED = 0x05  # host -> device  JSON {token, fp, name}
 T_DENIED = 0x06  # host -> device  JSON {reason}
+T_REMOTE = 0x07  # host -> device  JSON now-playing / volume state (see remote.py)
+T_ART = 0x08     # host -> device  id_len u8, id, JPEG
+T_CONTROL = 0x14  # device -> host JSON {action, value?, player?}
+T_TOUCH = 0x15   # device -> host  action u8 (0 down, 1 move, 2 up, 3 cancel), slot u8, x f32, y f32 (0..1)
 T_PING = 0x10    # device -> host  t0 i64 (device clock)
 T_PONG = 0x11    # host -> device  t0, t1, t2 i64
 T_STATS = 0x12   # device -> host  JSON (once per second)
@@ -50,6 +56,23 @@ def pong(t0: int, t1: int, t2: int) -> bytes:
 
 def parse_ping(body: bytes) -> int:
     return _I64.unpack(body)[0]
+
+
+_TOUCH = struct.Struct(">BBff")
+TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, TOUCH_CANCEL = 0, 1, 2, 3
+
+
+def parse_touch(body: bytes) -> tuple[int, int, float, float]:
+    return _TOUCH.unpack(body)
+
+
+def touch(action: int, slot: int, x: float, y: float) -> bytes:
+    return message(T_TOUCH, _TOUCH.pack(action, slot, x, y))
+
+
+def art(art_id: str, jpeg: bytes) -> bytes:
+    i = art_id.encode()
+    return message(T_ART, bytes([len(i)]) + i + jpeg)
 
 
 def pairing_code(cert_fp_hex: str, device_id: str, nonce: str) -> str:

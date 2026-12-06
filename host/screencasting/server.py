@@ -32,6 +32,7 @@ class Conn:
         self.need_key = True
         self.request_keyframe = lambda: None
         self.dropped = 0
+        self.sent_art: set[str] = set()
 
     @property
     def device_id(self) -> str:
@@ -50,12 +51,15 @@ class Conn:
         raw = P.message(typ, json.dumps(obj or {}).encode())
         self.server.call(self._write, raw)
 
-    def hello(self, w, h, fps, delay_ms):
+    def send_raw(self, raw: bytes):
+        self.server.call(self._write, raw)
+
+    def hello(self, w, h, fps, delay_ms, touch=False):
         def do():
             self.ready = True
             self.need_key = True
             self._write(P.message(P.T_HELLO, json.dumps(
-                {"v": P.VERSION, "w": w, "h": h, "fps": fps, "delay_ms": delay_ms}).encode()))
+                {"v": P.VERSION, "w": w, "h": h, "fps": fps, "delay_ms": delay_ms, "touch": touch}).encode()))
             self.request_keyframe()
         self.server.call(do)
 
@@ -93,11 +97,14 @@ class Conn:
 
 class Server:
     """Callbacks (on a server thread; the controller marshals them to the main loop):
-    on_info(conn, info), on_stats(conn, stats), on_disconnect(conn)."""
+    on_info(conn, info), on_stats(conn, stats), on_disconnect(conn),
+    on_control(conn, dict), on_touch(conn, (action, slot, x, y))."""
 
-    def __init__(self, on_info, on_stats, on_disconnect, local_port=P.PORT,
-                 wifi_port: int | None = None, ssl_context: ssl.SSLContext | None = None):
+    def __init__(self, on_info, on_stats, on_disconnect, on_control=None, on_touch=None,
+                 local_port=P.PORT, wifi_port: int | None = None, ssl_context: ssl.SSLContext | None = None):
         self.on_info, self.on_stats, self.on_disconnect = on_info, on_stats, on_disconnect
+        self.on_control = on_control or (lambda c, d: None)
+        self.on_touch = on_touch or (lambda c, t: None)
         self.local_port, self.wifi_port, self.ssl_context = local_port, wifi_port, ssl_context
         self.loop = asyncio.new_event_loop()
         self.conns: set[Conn] = set()
@@ -172,6 +179,10 @@ class Server:
                     self.on_info(c, c.info)
                 elif typ == P.T_STATS and c.info:
                     self.on_stats(c, json.loads(body))
+                elif typ == P.T_TOUCH and c.ready:
+                    self.on_touch(c, P.parse_touch(body))
+                elif typ == P.T_CONTROL and c.ready:
+                    self.on_control(c, json.loads(body))
         except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError, ValueError, struct.error):
             pass
         finally:
