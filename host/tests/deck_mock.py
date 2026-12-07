@@ -153,6 +153,16 @@ class DeckMock:
     def route(self, method, path, body, headers):
         if path == "/boards" and method == "GET":
             return 200, copy.deepcopy(self.data["boards"]), {}
+        m = re.fullmatch(r"/boards/(\d+)", path)
+        if m and method == "GET":
+            # like Deck: the board's ETag changes with any card on it
+            b = next((b for b in self.data["boards"] if b["id"] == int(m[1])), None)
+            if b is None:
+                return 404, {"message": "board not found"}, {}
+            etag = '"' + hashlib.md5(json.dumps([b, self.data["stacks"].get(b["id"])], sort_keys=True).encode()).hexdigest() + '"'
+            if headers.get("If-None-Match") == etag:
+                return 304, None, {"ETag": etag}
+            return 200, dict(b, ETag=etag.strip('"')), {"ETag": etag}
         m = re.fullmatch(r"/boards/(\d+)/stacks", path)
         if m and method == "GET":
             stacks = copy.deepcopy(self.data["stacks"].get(int(m[1]), []))
@@ -160,10 +170,8 @@ class DeckMock:
                 st["cards"] = [c for c in st.get("cards") or [] if not c["archived"]]
                 if not st["cards"]:
                     st.pop("cards")
-            etag = '"' + hashlib.md5(json.dumps(stacks, sort_keys=True).encode()).hexdigest() + '"'
-            if headers.get("If-None-Match") == etag:
-                return 304, None, {"ETag": etag}
-            return 200, stacks, {"ETag": etag}
+            # (the Deck of Nextcloud 32 sends no ETag here: the board's one tells about changes)
+            return 200, stacks, {}
         m = re.fullmatch(r"/boards/(\d+)/stacks/(\d+)/cards", path)
         if m and method == "POST":
             st = self._stack(int(m[1]), int(m[2]))

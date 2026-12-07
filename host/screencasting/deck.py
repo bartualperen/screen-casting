@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 API = "/index.php/apps/deck/api/v1.0"
 POLL_S = 30
 BOARDS_EVERY_S = 600
+FULL_EVERY_S = 300  # read the cards even when the board's ETag says nothing changed
 LOGIN_TIMEOUT_S = 20 * 60
 MAX_DESC = 1500
 
@@ -269,7 +270,9 @@ class DeckSync:
         self._boards: list = []
         self._boards_at = 0.0
         self._board_id = 0
-        self._etag = None
+        self._etag = None         # of the stacks (not every Deck version sends one)
+        self._board_etag = None   # of the board: changes with any card on it
+        self._full_at = 0.0
         self._cards: dict = {}
         self._stacks: list = []
         # what the devices get (replaced as a whole, read on the main loop)
@@ -390,6 +393,7 @@ class DeckSync:
                 if job[0] == "account":
                     acc = job[1]
                     self._boards, self._stacks, self._cards, self._etag, self._boards_at = [], [], {}, None, 0
+                    self._board_etag = None
                     if acc is None:
                         self._publish()
                         continue
@@ -423,10 +427,18 @@ class DeckSync:
         ids = [b["id"] for b in self._boards]
         board = want if want in ids else (ids[0] if ids else 0)
         if board != self._board_id:
-            self._board_id, self._etag, force = board, None, True
+            self._board_id, self._etag, self._board_etag, force = board, None, None, True
         if not board:
             self._stacks, self._cards = [], {}
             return
+        if now - self._full_at > FULL_EVERY_S:
+            force = True
+        # the board's ETag changes with every card on it: a quiet poll is one small 304
+        d, board_etag = api.call("GET", f"/boards/{board}", etag=None if force else self._board_etag)
+        if d is None:
+            return
+        self._board_etag = board_etag
+        self._full_at = now
         data, etag = api.stacks(board, None if force else self._etag)
         if data is None:
             return  # unchanged

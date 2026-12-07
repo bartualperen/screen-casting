@@ -264,6 +264,50 @@ class ArtTest(unittest.TestCase):
             remote.load_art = old
 
 
+class FirefoxCoverTest(unittest.TestCase):
+    """Firefox (and Zen) send artUrl in one PropertiesChanged and drop it in the next."""
+
+    class Player(remote.MprisPlayer):
+        md: dict = {}
+        metadata = property(lambda self: self.md)
+        status = property(lambda self: "Playing")
+
+        def __init__(self):  # no D-Bus
+            self.last_playing = 0.0
+            self.name, self.pid, self.icon, self.firefox = remote.MPRIS_PREFIX + "firefox.instance_1_84", None, "firefox", True
+            self._last_art, self._track, self._track_since = None, None, 0.0
+
+    @staticmethod
+    def _signal(p, md):
+        p._changed(lambda: None, GLib.Variant("a{sv}", {"Metadata": GLib.Variant("a{sv}", {
+            k: GLib.Variant("as" if isinstance(v, list) else "s", v) for k, v in md.items()})}))
+
+    def test_cover_seen_in_a_signal_stays_and_the_written_file_is_used(self):
+        with tempfile.TemporaryDirectory() as home, _Env(HOME=home):
+            p = self.Player()
+            p.md = {"xesam:title": "Song A", "xesam:artist": ["X"], "xesam:url": "https://music.youtube.com/"}
+            art_dir = Path(home, ".var/app/app.zen_browser.zen/data/firefox-mpris")
+            art_dir.mkdir(parents=True)
+            old = art_dir / "2_147.png"
+            old.write_bytes(b"a")
+            # playing already when we came: the browser's newest cover is the best guess
+            self.assertEqual(p.art_candidates()[0], (old.as_uri(), "cover"))
+            # the next track: its cover comes and goes within a second
+            yt = "https://music.youtube.com/"
+            self._signal(p, {"xesam:title": "Song B", "xesam:artist": ["Y"], "xesam:url": yt, "mpris:artUrl": "file:///tmp/b.png"})
+            self._signal(p, {"xesam:title": "Song B", "xesam:artist": ["Y"], "xesam:url": yt})
+            p.md = {"xesam:title": "Song B", "xesam:artist": ["Y"], "xesam:url": "https://music.youtube.com/"}
+            self.assertEqual(p.art_candidates()[0], ("file:///tmp/b.png", "cover"))
+            # a track whose cover never came in a signal: the file written for it
+            os.utime(old, (time.time() - 60, time.time() - 60))
+            self._signal(p, {"xesam:title": "Song C", "xesam:artist": ["Z"]})
+            p.md = {"xesam:title": "Song C", "xesam:artist": ["Z"]}
+            self.assertEqual(p.art_candidates(), [("icon:firefox", "icon")])  # an older file is another track's
+            new = art_dir / "2_148.png"
+            new.write_bytes(b"c")
+            self.assertEqual(p.art_candidates()[0], (new.as_uri(), "cover"))
+
+
 class WeatherTest(unittest.TestCase):
     def test_parse_forecast(self):
         data = {"current": {"temperature_2m": 1.44, "apparent_temperature": -1.9, "weather_code": 2, "is_day": 0,
@@ -325,13 +369,23 @@ class DeckTest(unittest.TestCase):
         d2, _ = self._sync(board=2)
         self.assertEqual(d2._stacks[0]["cards"][0]["title"], "Toplantı notları")
 
-    def test_etag_makes_polls_cheap(self):
+    def test_quiet_polls_cost_one_304(self):
         d, api = self._sync()
         self.mock.requests.clear()
         before = d._stacks
         d._sync(api, False)
-        self.assertIs(d._stacks, before)  # 304: nothing parsed again
-        self.assertIn(("GET", deck.API + "/boards/1/stacks", None), self.mock.requests)
+        self.assertIs(d._stacks, before)  # nothing parsed again
+        self.assertEqual([r[1] for r in self.mock.requests], [deck.API + "/boards/1"])  # answered 304
+        # a change made elsewhere shows up at the next poll
+        with self.mock.lock:
+            self.mock.data["stacks"][1][0]["cards"][0]["title"] = "Changed in Deck"
+        d._sync(api, False)
+        self.assertEqual(d._stacks[0]["cards"][0]["title"], "Changed in Deck")
+        # and the cards are read again now and then whatever the ETag says
+        self.mock.requests.clear()
+        d._full_at -= deck.FULL_EVERY_S + 1
+        d._sync(api, False)
+        self.assertIn(deck.API + "/boards/1/stacks", [r[1] for r in self.mock.requests])
 
     def test_add_edit_move_done_delete(self):
         d, api = self._sync()

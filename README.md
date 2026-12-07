@@ -33,8 +33,9 @@ Tested with a Redmi Note 11 (Android 13) and a Galaxy Tab A7 Lite (Android 14) o
 - **Now playing**: any MPRIS player on the PC (browsers, Spotify, music players, mpv…) with its
   cover (the app's icon when there is none), play/pause, previous/next, 10-second skips, seeking.
   Tap the player name to switch players.
-  Browsers often send no cover for YouTube (or drop it when the page updates): then the video's
-  thumbnail is used.
+  Firefox and its forks (Zen…) send the cover for a fraction of a second and drop it with the next
+  update: it is caught as it comes, or read from the file the browser wrote for the track. For
+  YouTube without a cover the video's thumbnail is used.
 - **Volume** of the PC's default output, and mute.
 - **Notifications**: the bell at the top left shows how many there are and the newest one; a new
   one pops up for a few seconds. Tap the bell for the list. Clear one with ✕ or by swiping it
@@ -162,8 +163,8 @@ readable only by you.
   output's volume (`wpctl`) and scales album art; `notifications.py` becomes a monitor on the
   session bus to see `Notify` calls, the server's replies (the ids) and `NotificationClosed`, and
   calls `CloseNotification` when a device clears one; `deck.py` signs in to Nextcloud (Login Flow
-  v2), polls the chosen Deck board (ETag, so unchanged boards cost a 304) and applies the devices'
-  changes; `weather.py` fetches the weather from Open-Meteo; `icons.py` finds icons in the icon theme and
+  v2), polls the chosen Deck board (the board's ETag first, so a quiet board costs a 304) and
+  applies the devices' changes; `weather.py` fetches the weather from Open-Meteo; `icons.py` finds icons in the icon theme and
   turns them into small PNGs; `adb.py` does `adb reverse` and starts the app when a device is
   plugged in; `tray.py` is the tray icon and settings window.
 - **android/** (Kotlin, no dependencies): `Link.kt` (TCP/TLS with certificate pinning, keepalive),
@@ -232,8 +233,9 @@ silersin. Bağlamak için bilgisayarda *Ayarlar → Notlar (Nextcloud Deck) → 
 Nextcloud girişi açılır, erişime izin verirsin; uygulama kendi uygulama parolasını alır.
 Tarihin yanında **canlı hava durumu**: güneşli/bulutlu/yağmurlu vb. simgesi ve yazısı, sıcaklık,
 rüzgâr ve yağmur olasılığı (Open-Meteo, 10 dakikada bir; konum ayarlardan, boşsa saat diliminin
-şehri). **Kapaklar**: tarayıcılar YouTube için kapak göndermediğinde ya da sayfa güncellenince
-kapağı düşürdüğünde videonun küçük resmi gösterilir; Snap/Flatpak tarayıcıların kendi `/tmp`'sine
+şehri). **Kapaklar**: Firefox ve türevleri (Zen) kapağı saniyenin küçük bir bölümünde gönderip bir
+sonraki güncellemede düşürüyor; artık geldiği anda yakalanıyor ya da tarayıcının o parça için
+yazdığı dosyadan okunuyor. Kapaksız YouTube videolarında videonun küçük resmi gösterilir; Snap/Flatpak tarayıcıların kendi `/tmp`'sine
 yazdığı kapaklar okunur; yüklenemeyen kapak 2, 5, 15 sn sonra yeniden denenir; yeni kapak gelene
 kadar eskisi ekranda kalır.
 

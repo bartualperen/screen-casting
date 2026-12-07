@@ -94,6 +94,26 @@ def youtube_thumbnails(page_url: str | None) -> list[str]:
     return [f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg", f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg"]
 
 
+# where Firefox and its forks (Zen, LibreWolf, Floorp...) keep the cover of what plays:
+# $XDG_DATA_HOME/firefox-mpris, also inside Flatpak and Snap homes. Only the current one is kept.
+FIREFOX_ART_GLOBS = ("~/.local/share/firefox-mpris/*", "~/.var/app/*/data/firefox-mpris/*",
+                     "~/snap/*/current/.local/share/firefox-mpris/*")
+
+
+def newest_firefox_art() -> tuple[str, float] | None:
+    """(path, mtime) of the newest cover a Firefox-family browser wrote."""
+    best = None
+    for pattern in FIREFOX_ART_GLOBS:
+        for f in glob.glob(os.path.expanduser(pattern)):
+            try:
+                m = os.stat(f).st_mtime
+            except OSError:
+                continue
+            if best is None or m > best[1]:
+                best = (f, m)
+    return best
+
+
 def readable_path(path: str, pid: int | None = None) -> str:
     """A file a sandboxed player wrote, as this process can read it. Snaps and Flatpaks have a
     private /tmp (Chromium writes its covers there): look through the player's own view of the
@@ -119,6 +139,9 @@ class MprisPlayer:
         self.name = name
         self.last_playing = 0.0
         self._last_art: tuple[tuple, str] | None = None  # (track, artUrl): kept while the track plays
+        self._track: tuple | None = None
+        self._track_since = 0.0  # wall clock when the track was first seen; 0: playing already when we came
+        self.firefox = name[len(MPRIS_PREFIX):].startswith("firefox")
         # properties a player only invalidates (instead of sending the new value) are fetched again
         self.proxy = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.GET_INVALIDATED_PROPERTIES, None, name,
                                             MPRIS_PATH, PLAYER_IFACE, None)
@@ -128,7 +151,7 @@ class MprisPlayer:
                                      Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
         except GLib.Error:
             self.pid = None
-        self.proxy.connect("g-properties-changed", lambda *_: self._changed(on_change))
+        self.proxy.connect("g-properties-changed", lambda _p, changed, _inv: self._changed(on_change, changed))
         try:
             ident = bus.call_sync(name, MPRIS_PATH, "org.freedesktop.DBus.Properties", "Get",
                                   GLib.Variant("(ss)", ("org.mpris.MediaPlayer2", "Identity")),
@@ -152,7 +175,12 @@ class MprisPlayer:
         if self.status == "Playing":
             self.last_playing = time.monotonic()
 
-    def _changed(self, on_change):
+    def _changed(self, on_change, changed=None):
+        # Firefox sends the cover in one PropertiesChanged and drops it again in the next one,
+        # often within the same second: note it as it comes
+        md = changed.lookup_value("Metadata", None) if changed is not None else None
+        if md is not None:
+            self._note_track(md.unpack() or {})
         if self.status == "Playing":
             self.last_playing = time.monotonic()
         on_change()
@@ -178,17 +206,37 @@ class MprisPlayer:
         except (GLib.Error, TypeError, ValueError):
             return 0
 
+    @staticmethod
+    def _track_key(md: dict) -> tuple:
+        artist = md.get("xesam:artist") or []
+        return (md.get("mpris:trackid"), md.get("xesam:title"), tuple(artist) if isinstance(artist, list) else artist,
+                md.get("xesam:url"))
+
+    def _note_track(self, md: dict) -> tuple:
+        track = self._track_key(md)
+        if track != self._track:
+            if self._track is not None:  # a change we saw happen (not the track playing at start)
+                self._track_since = time.time()
+            self._track = track
+        if md.get("mpris:artUrl"):
+            self._last_art = (track, md["mpris:artUrl"])
+        return track
+
     def art_candidates(self) -> list[tuple[str, str]]:
-        """(url, kind) to try in order: the player's cover, a YouTube thumbnail, the app icon.
-        Browsers sometimes drop artUrl when a page updates its metadata: the last cover is kept
+        """(url, kind) to try in order: the player's cover, the cover a Firefox-family browser
+        wrote for this track, a YouTube thumbnail, the app icon. Browsers often drop artUrl
+        right after sending it (or when the page updates its metadata): the last cover is kept
         while the same track plays."""
         md = self.metadata
-        track = (md.get("mpris:trackid"), md.get("xesam:title"), md.get("xesam:url"))
+        track = self._note_track(md)
         art = md.get("mpris:artUrl") or ""
-        if art:
-            self._last_art = (track, art)
-        elif self._last_art and self._last_art[0] == track:
+        if not art and self._last_art and self._last_art[0] == track:
             art = self._last_art[1]
+        if not art and self.firefox:
+            # the file is written when the track starts; one older than the track belongs to another
+            hit = newest_firefox_art()
+            if hit and hit[1] >= self._track_since - 3:
+                art = GLib.filename_to_uri(hit[0], None)
         if art.startswith("https://open.spotify.com/image/"):  # older Spotify clients: a page, not the image
             art = "https://i.scdn.co/image/" + art.rsplit("/", 1)[1]
         out = []
