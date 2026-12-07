@@ -115,7 +115,26 @@ def find(icon: str, theme: str | None = None) -> str | None:
     return None
 
 
+def _drop_opaque_alpha(pb: GdkPixbuf.Pixbuf) -> GdkPixbuf.Pixbuf:
+    """An alpha channel that is opaque everywhere (browsers write covers as RGBA PNGs) -> RGB,
+    so the picture can go out as a much smaller JPEG."""
+    if not pb.get_has_alpha() or pb.get_n_channels() != 4 or pb.get_bits_per_sample() != 8:
+        return pb
+    w, h, rs = pb.get_width(), pb.get_height(), pb.get_rowstride()
+    px = pb.get_pixels()
+    flat = px if rs == w * 4 else b"".join(px[y * rs:y * rs + w * 4] for y in range(h))
+    flat = bytes(flat[:w * h * 4])
+    if flat[3::4].count(255) != w * h:
+        return pb
+    rgb = bytearray(w * h * 3)
+    for c in range(3):
+        rgb[c::3] = flat[c::4]
+    return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(rgb)), GdkPixbuf.Colorspace.RGB, False, 8,
+                                           w, h, w * 3)
+
+
 def _encode(pb: GdkPixbuf.Pixbuf) -> bytes:
+    pb = _drop_opaque_alpha(pb)
     if pb.get_has_alpha():
         ok, data = pb.save_to_bufferv("png", [], [])
     else:

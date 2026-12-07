@@ -9,8 +9,9 @@ Connection flow:
   host   -> DENIED                 (and closes)
   host   -> HELLO {v, name}
   host   -> REMOTE {...} once a second while playing and on changes (now playing, volume),
-            ART when a cover or an icon is needed, NOTIFY when the notification list changes
-  device -> CONTROL {action, value?} (remote buttons, dismissing notifications),
+            ART when a cover or an icon is needed, NOTIFY when the notification list changes,
+            DECK when the notes change (Nextcloud Deck), WEATHER every few minutes
+  device -> CONTROL {action, value?} (remote buttons, dismissing notifications, editing notes),
             STATS {battery, charging} when they change, PING every 2 s (keepalive)
 """
 import hashlib
@@ -35,6 +36,9 @@ T_STATS = 0x12   # device -> host  JSON {battery, charging}
 T_INFO = 0x13    # device -> host  JSON, first message
 T_CONTROL = 0x14  # device -> host JSON {action, value?}
 # 0x15 (touch input) belonged to screen mirroring
+# added in 0.3, still protocol 3 (older apps ignore them; older hosts never send them):
+T_DECK = 0x16     # host -> device  JSON {enabled, connected, error, boards, board, stacks, ack} (deck.py)
+T_WEATHER = 0x17  # host -> device  JSON {enabled, place, temp, code, day, wind, rain, ...} (weather.py)
 
 HEADER = struct.Struct(">BI")
 _PONG = struct.Struct(">qqq")

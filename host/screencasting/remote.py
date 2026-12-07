@@ -3,6 +3,9 @@
 Devices get a small JSON state once a second while something plays (and right after
 changes) plus the album art; their buttons come back as CONTROL messages.
 """
+import base64
+import collections
+import glob
 import hashlib
 import logging
 import os
@@ -28,6 +31,8 @@ _DESKTOP_DIRS = [os.path.expanduser("~/.local/share/applications"), "/usr/local/
                  "/var/lib/flatpak/exports/share/applications",
                  os.path.expanduser("~/.local/share/flatpak/exports/share/applications")]
 MPRIS_PATH = "/org/mpris/MediaPlayer2"
+BUS_NAME = "org.freedesktop.DBus"
+BUS_PATH = "/org/freedesktop/DBus"
 PLAYER_IFACE = "org.mpris.MediaPlayer2.Player"
 ART_SIZE = 480
 
@@ -60,13 +65,69 @@ def desktop_info(candidates: list[str]) -> tuple[str | None, str | None]:
     return None, None
 
 
+_YT_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def youtube_thumbnails(page_url: str | None) -> list[str]:
+    """Covers for a YouTube video (xesam:url): browsers often send no artUrl for them, or drop it
+    when the page updates its metadata. maxresdefault is missing for some videos; mqdefault
+    always exists (hqdefault/sddefault have black bars)."""
+    if not page_url:
+        return []
+    try:
+        u = urllib.parse.urlparse(page_url)
+    except ValueError:
+        return []
+    host = (u.hostname or "").lower()
+    vid = None
+    if host == "youtu.be":
+        vid = u.path.strip("/").split("/")[0]
+    elif host == "youtube.com" or host.endswith(".youtube.com"):
+        if u.path == "/watch":
+            vid = (urllib.parse.parse_qs(u.query).get("v") or [""])[0]
+        else:
+            parts = u.path.strip("/").split("/")
+            if len(parts) >= 2 and parts[0] in ("shorts", "live", "embed"):
+                vid = parts[1]
+    if not vid or not _YT_ID.match(vid):
+        return []
+    return [f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg", f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg"]
+
+
+def readable_path(path: str, pid: int | None = None) -> str:
+    """A file a sandboxed player wrote, as this process can read it. Snaps and Flatpaks have a
+    private /tmp (Chromium writes its covers there): look through the player's own view of the
+    file system (/proc/<pid>/root) and the Flatpak instances' private /tmp."""
+    if os.path.exists(path) or not os.path.isabs(path):
+        return path
+    candidates = [f"/proc/{pid}/root{path}"] if pid else []
+    if path.startswith("/tmp/"):
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        candidates += [d + path[4:] for d in glob.glob(os.path.join(runtime, ".flatpak", "*", "tmp"))]
+    for c in candidates:
+        try:
+            if os.path.isfile(c):
+                return c
+        except OSError:
+            pass
+    return path
+
+
 class MprisPlayer:
     def __init__(self, bus, name: str, on_change):
         self.bus = bus
         self.name = name
         self.last_playing = 0.0
-        self.proxy = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.NONE, None, name, MPRIS_PATH,
-                                            PLAYER_IFACE, None)
+        self._last_art: tuple[tuple, str] | None = None  # (track, artUrl): kept while the track plays
+        # properties a player only invalidates (instead of sending the new value) are fetched again
+        self.proxy = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.GET_INVALIDATED_PROPERTIES, None, name,
+                                            MPRIS_PATH, PLAYER_IFACE, None)
+        try:
+            self.pid = bus.call_sync(BUS_NAME, BUS_PATH, BUS_NAME, "GetConnectionUnixProcessID",
+                                     GLib.Variant("(s)", (name,)), GLib.VariantType("(u)"),
+                                     Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+        except GLib.Error:
+            self.pid = None
         self.proxy.connect("g-properties-changed", lambda *_: self._changed(on_change))
         try:
             ident = bus.call_sync(name, MPRIS_PATH, "org.freedesktop.DBus.Properties", "Get",
@@ -117,6 +178,33 @@ class MprisPlayer:
         except (GLib.Error, TypeError, ValueError):
             return 0
 
+    def art_candidates(self) -> list[tuple[str, str]]:
+        """(url, kind) to try in order: the player's cover, a YouTube thumbnail, the app icon.
+        Browsers sometimes drop artUrl when a page updates its metadata: the last cover is kept
+        while the same track plays."""
+        md = self.metadata
+        track = (md.get("mpris:trackid"), md.get("xesam:title"), md.get("xesam:url"))
+        art = md.get("mpris:artUrl") or ""
+        if art:
+            self._last_art = (track, art)
+        elif self._last_art and self._last_art[0] == track:
+            art = self._last_art[1]
+        if art.startswith("https://open.spotify.com/image/"):  # older Spotify clients: a page, not the image
+            art = "https://i.scdn.co/image/" + art.rsplit("/", 1)[1]
+        out = []
+        if art.startswith("file://"):
+            try:
+                path = readable_path(GLib.filename_from_uri(art)[0], self.pid)
+                art = GLib.filename_to_uri(path, None)
+            except GLib.Error:
+                pass
+        if art:
+            out.append((art, "cover"))
+        out += [(u, "cover") for u in youtube_thumbnails(md.get("xesam:url"))]
+        if self.icon:
+            out.append(("icon:" + self.icon, "icon"))
+        return out
+
     def state(self) -> dict:
         md = self.metadata
         artist = md.get("xesam:artist") or []
@@ -127,8 +215,6 @@ class MprisPlayer:
             "length_ms": int(md.get("mpris:length") or 0) // 1000,
             "can_next": bool(self._prop("CanGoNext", False)), "can_prev": bool(self._prop("CanGoPrevious", False)),
             "can_seek": bool(self._prop("CanSeek", False)),
-            "art_url": md.get("mpris:artUrl") or ("icon:" + self.icon if self.icon else ""),
-            "art_kind": "cover" if md.get("mpris:artUrl") else "icon",
         }
 
     def control(self, action: str, value=None):
@@ -168,8 +254,7 @@ class Mpris:
         self.players: dict[str, MprisPlayer] = {}
 
     def start(self):
-        names = self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-                                   "ListNames", None, GLib.VariantType("(as)"), Gio.DBusCallFlags.NONE,
+        names = self.bus.call_sync(BUS_NAME, BUS_PATH, BUS_NAME, "ListNames", None, GLib.VariantType("(as)"), Gio.DBusCallFlags.NONE,
                                    2000, None).unpack()[0]
         for n in names:
             if n.startswith(MPRIS_PREFIX):
@@ -232,61 +317,120 @@ def toggle_mute():
 
 # -- album art --------------------------------------------------------------------
 class ArtCache:
-    """url -> (id, image); loads in the background, calls on_ready() on the main loop."""
+    """Pictures for the devices: url -> (id, image), loaded in the background; on_ready() runs
+    on the main loop when one arrives.
 
-    RETRY_S = 60
+    The id is known before the picture is loaded, so a device can keep showing the previous
+    cover until the new one arrives. Files are keyed by their size and time too: some players
+    write every cover to the same file. A failed load is tried again soon (a browser may announce
+    a cover before it has written the file), then once a minute.
+    """
+
+    MAX = 32
+    RETRY_S = (2, 5, 15, 60)
 
     def __init__(self, on_ready):
         self.on_ready = on_ready
-        self.ready: dict[str, tuple[str, bytes]] = {}
+        self.ready: collections.OrderedDict[str, tuple[str, bytes]] = collections.OrderedDict()
         self.loading: set[str] = set()
-        self.failed: dict[str, float] = {}
+        self.failed: dict[str, tuple[float, int]] = {}  # key -> (when, attempts)
+        self.by_id: dict[str, bytes] = {}
+
+    @staticmethod
+    def key(url: str) -> str:
+        if url.startswith("file://"):
+            try:
+                st = os.stat(GLib.filename_from_uri(url)[0])
+                return f"{url}#{st.st_mtime_ns}:{st.st_size}"
+            except (OSError, GLib.Error):
+                return url
+        return url
+
+    @staticmethod
+    def art_id(key: str) -> str:
+        return hashlib.sha1(key.encode()).hexdigest()[:12]
+
+    def lookup(self, url: str) -> tuple[str, str | None]:
+        """("ready", id), ("loading", id) or ("failed", None); starts loading when needed."""
+        if not url:
+            return "failed", None
+        key = self.key(url)
+        hit = self.ready.get(key)
+        if hit:
+            return "ready", hit[0]
+        if key in self.loading:
+            return "loading", self.art_id(key)
+        when, attempts = self.failed.get(key, (0.0, 0))
+        if attempts:
+            wait = self.RETRY_S[min(attempts, len(self.RETRY_S)) - 1]
+            if time.monotonic() - when < wait:
+                return "failed", None
+        self.loading.add(key)
+        threading.Thread(target=self._load, args=(url, key), daemon=True).start()
+        return "loading", self.art_id(key)
 
     def get(self, url: str) -> tuple[str, bytes] | None:
-        if not url:
-            return None
-        if url in self.ready:
-            return self.ready[url]
-        if url not in self.loading and time.monotonic() - self.failed.get(url, -self.RETRY_S) >= self.RETRY_S:
-            self.loading.add(url)
-            threading.Thread(target=self._load, args=(url,), daemon=True).start()
-        return None
+        state, _aid = self.lookup(url)
+        return self.ready.get(self.key(url)) if state == "ready" else None
 
-    def _load(self, url):
+    def pick(self, candidates: list[tuple[str, str]]) -> tuple[str, str]:
+        """(id, kind) of the first candidate that is loaded or still loading; ("", "") if none."""
+        for url, kind in candidates:
+            state, aid = self.lookup(url)
+            if state != "failed":
+                return aid, kind
+        return "", ""
+
+    def image(self, art_id: str) -> bytes | None:
+        return self.by_id.get(art_id)
+
+    def _load(self, url, key):
         try:
             image = load_art(url)
         except Exception as e:  # noqa: BLE001 - art is optional
-            log.debug("album art %s: %s", url, e)
+            log.debug("album art %s: %s", url[:200], e)
             image = None
-        art_id = hashlib.sha1(url.encode()).hexdigest()[:12]
+        GLib.idle_add(self._done, key, image)
 
-        def done():
-            self.loading.discard(url)
-            if image is None:
-                self.failed[url] = time.monotonic()
-                return False
-            if len(self.ready) > 32:
-                self.ready.clear()
-            self.ready[url] = (art_id, image)
-            self.on_ready()
+    def _done(self, key, image):
+        self.loading.discard(key)
+        if image is None:
+            _when, attempts = self.failed.get(key, (0.0, 0))
+            self.failed[key] = (time.monotonic(), attempts + 1)
+            if attempts == 0:
+                self.on_ready()  # fall back to the next candidate now
             return False
-        GLib.idle_add(done)
+        self.failed.pop(key, None)
+        aid = self.art_id(key)
+        self.ready[key] = (aid, image)
+        self.by_id[aid] = image
+        while len(self.ready) > self.MAX:
+            _k, (old, _img) = self.ready.popitem(last=False)
+            self.by_id.pop(old, None)
+        if len(self.failed) > 256:
+            self.failed.clear()
+        self.on_ready()
+        return False
 
 
 def load_art(url: str) -> bytes | None:
-    """Cover (file/http URL) or app icon ("icon:<name>") -> image bytes for the device."""
+    """Cover (file/http/data URL) or app icon ("icon:<name>") -> image bytes for the device."""
     if url.startswith("icon:"):
         path = icons.find(url[5:])
         return icons.icon_file_image(path, 256) if path else None
     if url.startswith("file://"):
-        with open(urllib.parse.unquote(urllib.parse.urlparse(url).path), "rb") as f:
+        with open(GLib.filename_from_uri(url)[0], "rb") as f:
             raw = f.read(8 << 20)
     elif url.startswith(("http://", "https://")):
         req = urllib.request.Request(url, headers={"User-Agent": "screen-casting"})
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=8) as r:
             raw = r.read(8 << 20)
+    elif url.startswith("data:") and ";base64," in url[:100]:
+        raw = base64.b64decode(url.split(",", 1)[1])
     else:
         return None
+    if not raw:
+        raise ValueError("empty image")
     return scale_art(raw)
 
 

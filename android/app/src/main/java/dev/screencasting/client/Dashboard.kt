@@ -15,7 +15,8 @@ import kotlin.random.Random
 
 /**
  * The whole screen: a backdrop in the colours of what plays, notifications and the battery at
- * the top, the neon clock, and now playing (or, until a computer connects, the connection box).
+ * the top, the neon clock with the date and the weather, the notes (Nextcloud Deck) beside it
+ * (under it in portrait), and now playing (or, until a computer connects, the connection box).
  */
 class Dashboard(context: Context, private val onControl: (String, Any?) -> Unit) : FrameLayout(context) {
     val theme = NeonTheme()
@@ -27,6 +28,16 @@ class Dashboard(context: Context, private val onControl: (String, Any?) -> Unit)
     private val chip = NotificationChip(context)
     val battery = BatteryView(context).apply { visibility = GONE }
     private val clock = NeonClock(context)
+    private val middle = LinearLayout(context)
+    private val left = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val notesPanel = NotesPanel(context) { action, value -> onControl(action, value) }
+    private val editor = NoteEditor(context,
+        { card, stack, title, desc -> if (card == null) notesPanel.create(stack, title, desc) else notesPanel.edit(card, stack, title, desc) },
+        { notesPanel.done(it) }, { notesPanel.delete(it) })
+    private val boardPicker = BoardPicker(context) { notesPanel.pickBoard(it) }
+    private var notesWanted = false
+    private var compact = false
+    private var overlayOpen = false
     private val bottom = FrameLayout(context)
     private val nowPlaying = NowPlayingCard(context, onControl)
     private val noteIcons = HashMap<String, Bitmap>()
@@ -37,7 +48,8 @@ class Dashboard(context: Context, private val onControl: (String, Any?) -> Unit)
     private val seen = HashSet<Long>()
     private var notesEnabled = false
     private var connected = false
-    /** The notification list opened (true) or closed: back should close it. */
+    /** The notification list, the note editor or the board list opened (true) or all closed:
+     *  back should close them. */
     var onPanelChanged: ((Boolean) -> Unit)? = null
 
     companion object {
@@ -53,20 +65,32 @@ class Dashboard(context: Context, private val onControl: (String, Any?) -> Unit)
         topBar.addView(battery, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
             Gravity.END or Gravity.CENTER_VERTICAL))
         topBar.minimumHeight = (40 * dp).toInt()
-        content.addView(topBar, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        content.addView(clock, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        // the top bar and the clock on the left, the notes beside them from the top (landscape)
+        // or under them (portrait)
+        left.addView(topBar, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        left.addView(clock, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        middle.addView(left, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        middle.addView(notesPanel, LinearLayout.LayoutParams((340 * dp).toInt(), LayoutParams.MATCH_PARENT))
+        notesPanel.visibility = GONE
+        content.addView(middle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         bottom.addView(nowPlaying, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         content.addView(bottom, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         // the toast opens where the chip is, as if the chip grew into it
         addView(toast, LayoutParams((520 * dp).toInt(), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(boardPicker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(editor, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         chip.setOnClickListener { panel.open() }
         panel.onOpenChanged = { open ->
             if (open) toast.hide()
-            onPanelChanged?.invoke(open)
+            overlayChanged()
         }
+        editor.onOpenChanged = { overlayChanged() }
+        boardPicker.onOpenChanged = { overlayChanged() }
+        notesPanel.onEdit = { card, stack -> editor.open(card, stack, notesPanel.stacks, compact) }
+        notesPanel.onPickBoard = { boardPicker.open(notesPanel.boards, notesPanel.boardId) }
         toast.onShownChanged = { shown ->
             chip.animate().alpha(if (shown) 0f else 1f).setDuration(if (shown) 120 else 250).start()
         }
@@ -79,6 +103,9 @@ class Dashboard(context: Context, private val onControl: (String, Any?) -> Unit)
             nowPlaying.setPalette(p)
             toast.setPalette(p)
             panel.setPalette(p)
+            notesPanel.setPalette(p)
+            editor.setPalette(p)
+            boardPicker.setPalette(p)
         }
         chip.set(notes)
         setConnected(false)
@@ -103,14 +130,33 @@ class Dashboard(context: Context, private val onControl: (String, Any?) -> Unit)
     private fun fitTo(w: Int, h: Int) {
         val hDp = h / dp
         val wDp = w / dp
-        val compact = hDp < 440
+        compact = hDp < 440
         val narrow = wDp < 760  // portrait (large screens may ignore the landscape request)
         val cover = min(hDp * if (compact) 0.30f else 0.31f, wDp * 0.3f).toInt().coerceIn(92, 220)
         nowPlaying.setSizes(cover, compact, narrow)
         val ph = ((if (compact) 18 else 30) * dp).toInt()
         val pv = ((if (compact) 10 else 20) * dp).toInt()
         content.setPadding(ph, pv, ph, pv)
-        chip.setMaxTextWidth((w * 0.45f).toInt())
+        // the notes: a column beside the clock, or a band under it in portrait
+        middle.orientation = if (narrow) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        left.layoutParams = if (narrow) LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f)
+            else LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
+        val gap = ((if (compact) 10 else 14) * dp).toInt()
+        val notesW = if (narrow || !notesWanted) 0 else (w * 0.36f).toInt().coerceIn((250 * dp).toInt(), (420 * dp).toInt())
+        notesPanel.layoutParams = if (narrow) {
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (h * 0.3f).toInt().coerceIn((170 * dp).toInt(), (380 * dp).toInt())).apply {
+                topMargin = gap / 2; bottomMargin = gap
+            }
+        } else {
+            LinearLayout.LayoutParams(notesW, LayoutParams.MATCH_PARENT).apply {
+                leftMargin = gap; bottomMargin = gap
+            }
+        }
+        // the chip shares the left column with the battery
+        val leftW = w - 2 * ph - (if (notesW > 0) notesW + gap else 0)
+        chip.setMaxTextWidth((leftW - 170 * dp).toInt().coerceIn((120 * dp).toInt(), (w * 0.45f).toInt()))
+        notesPanel.setCompact(compact, narrow)
+
         (toast.layoutParams as LayoutParams).apply {
             width = min((540 * dp).toInt(), (w * 0.72f).toInt())
             leftMargin = ph
@@ -133,6 +179,10 @@ class Dashboard(context: Context, private val onControl: (String, Any?) -> Unit)
         waiting?.visibility = if (c) GONE else VISIBLE
         if (!c) {
             panel.close()
+            editor.close()
+            boardPicker.close()
+            notesWanted = false
+            clock.setWeather(null)
             toast.hide()
             notes = emptyList()
             notesEnabled = false
@@ -141,6 +191,27 @@ class Dashboard(context: Context, private val onControl: (String, Any?) -> Unit)
             nowPlaying.update(JSONObject())  // nothing playing: default colours
         }
         chip.visibility = if (c && notesEnabled) VISIBLE else GONE
+        notesPanel.visibility = if (c && notesWanted) VISIBLE else GONE
+    }
+
+    /** Nextcloud Deck notes from the computer (hidden when it has them off). */
+    fun onDeck(j: JSONObject) {
+        val st = DeckState.parse(j)
+        if (st.enabled != notesWanted) post { fitTo(width, height) }
+        notesWanted = st.enabled
+        if (st.enabled) notesPanel.setState(st)
+        else { editor.close(); boardPicker.close() }
+        notesPanel.visibility = if (connected && notesWanted) VISIBLE else GONE
+    }
+
+    fun onWeather(j: JSONObject) = clock.setWeather(WeatherInfo.parse(j))
+
+    private fun overlayChanged() {
+        val open = panel.isOpen || editor.isOpen || boardPicker.isOpen
+        if (open != overlayOpen) {
+            overlayOpen = open
+            onPanelChanged?.invoke(open)
+        }
     }
 
     fun onRemote(state: JSONObject) = nowPlaying.update(state)
@@ -189,10 +260,14 @@ class Dashboard(context: Context, private val onControl: (String, Any?) -> Unit)
         ui.postDelayed({ panel.close() }, 350)
     }
 
-    /** Back closes the list first. */
+    /** Back closes the editor, the board list or the notification list first. */
     fun onBack(): Boolean {
-        if (!panel.isOpen) return false
-        panel.close()
+        when {
+            editor.isOpen -> editor.close()
+            boardPicker.isOpen -> boardPicker.close()
+            panel.isOpen -> panel.close()
+            else -> return false
+        }
         return true
     }
 

@@ -19,11 +19,13 @@ import android.graphics.drawable.Drawable
 import android.text.format.DateFormat
 import android.util.TypedValue
 import android.view.View
+import java.text.NumberFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private val Context.dp get() = resources.displayMetrics.density
 private val Context.sp get() = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1f, resources.displayMetrics)
@@ -98,7 +100,8 @@ class AmbientBackground(ctx: Context) : View(ctx) {
 
 /**
  * The clock: big thin digits that glow like neon tubes (a gradient between the palette's two
- * colours), small seconds, a line under them that fills up over the minute, and the date.
+ * colours), small seconds, a line under them that fills up over the minute, and the date with
+ * the weather next to it (or under it when the line would be too long).
  * Everything scales to the space it gets.
  */
 class NeonClock(ctx: Context) : View(ctx) {
@@ -124,6 +127,23 @@ class NeonClock(ctx: Context) : View(ctx) {
     private var dateText = ""
     private var shaderFor = 0
     private var attached = false
+    // the weather: icon, temperature, words; wind; chance of rain
+    private var weather: WeatherInfo? = null
+    private val wxText = textPaint().apply { typeface = Typeface.create("sans-serif", Typeface.NORMAL) }
+    private val wxTemp = textPaint().apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val wxStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val wxFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var wxParts: List<WxPart> = emptyList()
+    private var wxWidth = 0f
+    private var wxBelow = false
+    private var dateWidth = 0f
+
+    private sealed class WxPart {
+        class Icon(val glyph: WeatherInfo.Glyph) : WxPart()
+        class Text(val text: String, val strong: Boolean) : WxPart()
+        class Gap(val em: Float) : WxPart()
+        object Dot : WxPart()
+    }
 
     private fun textPaint() = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         fontFeatureSettings = "tnum"  // digits of equal width: the clock doesn't wobble
@@ -133,6 +153,44 @@ class NeonClock(ctx: Context) : View(ctx) {
         palette = p
         shaderFor = 0
         invalidate()
+    }
+
+    /** null hides it (no weather from the computer). */
+    fun setWeather(w: WeatherInfo?) {
+        if (w == weather) return
+        weather = w
+        wxParts = if (w == null) emptyList() else buildList {
+            add(WxPart.Icon(w.glyph))
+            add(WxPart.Gap(0.38f))
+            add(WxPart.Text("${w.temp.roundToInt()}°", true))
+            add(WxPart.Gap(0.45f))
+            add(WxPart.Text(context.getString(w.conditionRes), false))
+            if (w.wind != null) {
+                add(WxPart.Dot)
+                add(WxPart.Icon(WeatherInfo.Glyph.WIND))
+                add(WxPart.Gap(0.3f))
+                add(WxPart.Text(context.getString(R.string.wx_wind, w.wind.roundToInt()), false))
+            }
+            add(WxPart.Dot)
+            add(WxPart.Icon(WeatherInfo.Glyph.DROP))
+            add(WxPart.Gap(0.25f))
+            add(WxPart.Text(NumberFormat.getPercentInstance().format(w.rain / 100.0), false))
+        }
+        contentDescription = w?.let { "${it.temp.roundToInt()}°, ${context.getString(it.conditionRes)}" }
+        timeSize = 0f
+        invalidate()
+    }
+
+    private fun wxMeasure(): Float {
+        val em = wxText.textSize
+        var w = 0f
+        for (p in wxParts) w += when (p) {
+            is WxPart.Icon -> em * 1.3f
+            is WxPart.Text -> (if (p.strong) wxTemp else wxText).measureText(p.text)
+            is WxPart.Gap -> em * p.em
+            WxPart.Dot -> em * 1.1f
+        }
+        return w
     }
 
     override fun onAttachedToWindow() {
@@ -178,17 +236,45 @@ class NeonClock(ctx: Context) : View(ctx) {
         val widthPer = (glow.measureText(timeText.ifEmpty { "88:88" }) +
             0.06f * 100 + 0.3f * glow.measureText("88")) / 100f
         val avail = (height - paddingTop - paddingBottom).toFloat()
-        val byHeight = avail / (cap + 0.30f + 0.16f)
-        val byWidth = (width - paddingLeft - paddingRight) * 0.9f / widthPer
-        var t = min(min(byHeight, byWidth), 240 * dp)
-        if (t < 24 * dp) t = 24 * dp
+        val availW = (width - paddingLeft - paddingRight).toFloat()
+        val byWidth = availW * 0.9f / widthPer
+        fun size(extraRow: Float): Float {
+            val byHeight = (avail - extraRow) / (cap + 0.30f + 0.16f)
+            return min(min(byHeight, byWidth), 240 * dp).coerceAtLeast(24 * dp)
+        }
+        fun dateSize(t: Float) = (t * 0.13f).coerceIn(12 * sp, 24 * sp)
+        date.letterSpacing = 0.28f
+        var t = size(0f)
+        wxBelow = false
+        if (wxParts.isNotEmpty()) {
+            // the weather goes next to the date if the line fits, else on a row of its own
+            date.textSize = dateSize(t)
+            setWeatherSize(date.textSize)
+            if (date.measureText(dateText) + date.textSize * 1.6f + wxMeasure() > availW * 0.96f) {
+                wxBelow = true
+                t = size(date.textSize * 1.7f)
+            }
+        }
         timeSize = t
         val face = if (t > 90 * dp) thin else light  // thin strokes vanish when small
         for (p in listOf(glow, core)) { p.typeface = face; p.textSize = t }
         for (p in listOf(secGlow, sec)) { p.typeface = light; p.textSize = t * 0.28f }
-        date.textSize = (t * 0.13f).coerceIn(12 * sp, 24 * sp)
-        date.letterSpacing = 0.28f
+        date.textSize = dateSize(t)
+        setWeatherSize(date.textSize)
+        wxWidth = wxMeasure()
+        if (wxBelow && wxWidth > availW * 0.96f) {  // a narrow screen: smaller weather
+            setWeatherSize(date.textSize * availW * 0.96f / wxWidth)
+            wxWidth = wxMeasure()
+        }
+        dateWidth = date.measureText(dateText)
         shaderFor = 0
+    }
+
+    private fun setWeatherSize(dateSize: Float) {
+        wxText.textSize = dateSize * 0.98f
+        wxTemp.textSize = dateSize * 1.08f
+        wxText.letterSpacing = 0.04f
+        wxTemp.letterSpacing = 0.02f
     }
 
     private fun updatePaints(x0: Float, x1: Float) {
@@ -207,6 +293,10 @@ class NeonClock(ctx: Context) : View(ctx) {
         sec.color = mix(p.secondary, Color.WHITE, 0.55f)
         date.color = withAlpha(mix(p.primary, Color.WHITE, 0.7f), 0.85f)
         date.setShadowLayer(6 * dp, 0f, 0f, withAlpha(p.primary, 0.8f))
+        wxText.color = withAlpha(mix(p.primary, Color.WHITE, 0.72f), 0.82f)
+        wxText.setShadowLayer(6 * dp, 0f, 0f, withAlpha(p.primary, 0.7f))
+        wxTemp.color = mix(p.secondary, Color.WHITE, 0.62f)
+        wxTemp.setShadowLayer(8 * dp, 0f, 0f, withAlpha(p.secondary, 0.85f))
     }
 
     override fun onDraw(c: Canvas) {
@@ -223,7 +313,8 @@ class NeonClock(ctx: Context) : View(ctx) {
         val total = tw + gap + secW
         val x0 = (width - total) / 2f
         val dateH = date.textSize
-        val block = cap + t * 0.30f + dateH
+        val wxRow = if (wxBelow) date.textSize * 1.7f else 0f
+        val block = cap + t * 0.30f + dateH + wxRow
         val top = paddingTop + (height - paddingTop - paddingBottom - block) / 2f
         val base = top + cap
         updatePaints(x0, x0 + tw)
@@ -264,9 +355,62 @@ class NeonClock(ctx: Context) : View(ctx) {
             c.drawCircle(hx, ly, 2.6f * dp, dot)
         }
 
-        c.drawText(dateText, width / 2f, ly + t * 0.14f + dateH * 0.75f, date)
+        val dateBase = ly + t * 0.14f + dateH * 0.75f
+        when {
+            wxParts.isEmpty() -> c.drawText(dateText, width / 2f, dateBase, date)
+            wxBelow -> {
+                c.drawText(dateText, width / 2f, dateBase, date)
+                drawWeather(c, (width - wxWidth) / 2f, dateBase + wxRow)
+            }
+            else -> {
+                val gap = dateH * 1.6f
+                val x = (width - (dateWidth + gap + wxWidth)) / 2f
+                c.drawText(dateText, x + dateWidth / 2f, dateBase, date)
+                // a short glowing tick between the date and the weather
+                val mx = x + dateWidth + gap / 2f
+                line.shader = null
+                line.strokeWidth = 1.2f * dp
+                line.color = withAlpha(mix(palette.primary, Color.WHITE, 0.4f), 0.4f)
+                c.drawLine(mx, dateBase - dateH * 0.72f, mx, dateBase + dateH * 0.05f, line)
+                drawWeather(c, x + dateWidth + gap, dateBase)
+            }
+        }
 
         if (attached && windowVisibility == VISIBLE) postInvalidateDelayed(40)  // ~25 fps for the line
+    }
+
+    private fun drawWeather(c: Canvas, x0: Float, base: Float) {
+        val em = wxText.textSize
+        val mid = base - em * 0.36f  // the middle of the digits
+        val color = mix(palette.primary, Color.WHITE, 0.45f)
+        var x = x0
+        for (p in wxParts) {
+            when (p) {
+                is WxPart.Icon -> {
+                    val s = em * 1.3f
+                    val cx = x + s / 2f
+                    // a wide faint pass for the glow, then the line itself
+                    wxStroke.color = withAlpha(palette.primary, 0.25f)
+                    wxFill.color = wxStroke.color
+                    WeatherGlyphs.draw(c, p.glyph, cx, mid, s, wxStroke, wxFill, widthScale = 3.2f)
+                    wxStroke.color = color
+                    wxFill.color = color
+                    WeatherGlyphs.draw(c, p.glyph, cx, mid, s, wxStroke, wxFill)
+                    x += s
+                }
+                is WxPart.Text -> {
+                    val paint = if (p.strong) wxTemp else wxText
+                    c.drawText(p.text, x, base, paint)
+                    x += paint.measureText(p.text)
+                }
+                is WxPart.Gap -> x += em * p.em
+                WxPart.Dot -> {
+                    dot.color = withAlpha(wxText.color, 0.5f)
+                    c.drawCircle(x + em * 0.55f, mid, 1.6f * dp, dot)
+                    x += em * 1.1f
+                }
+            }
+        }
     }
 }
 

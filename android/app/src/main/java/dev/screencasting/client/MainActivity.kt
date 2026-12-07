@@ -111,8 +111,10 @@ class MainActivity : Activity(), Link.Listener {
         if (!dashboard.onBack()) @Suppress("DEPRECATION") super.onBackPressed()
     }
 
-    /** Android 13+: back closes the notification list while it is open (predictive back). */
+    /** Android 13+: back closes the notification list or the note editor while one is open
+     *  (predictive back). The keyboard may have shown the system bars: hide them again after. */
     private fun panelChanged(open: Boolean) {
+        if (!open) ui.postDelayed({ hideSystemUi() }, 300)
         if (Build.VERSION.SDK_INT < 33) return
         val cb = (backCallback ?: android.window.OnBackInvokedCallback { dashboard.onBack() }.also { backCallback = it })
             as android.window.OnBackInvokedCallback
@@ -423,6 +425,14 @@ class MainActivity : Activity(), Link.Listener {
 
     override fun onNotifications(state: JSONObject) {
         ui.post { if (connected) dashboard.onNotifications(state) }
+    }
+
+    override fun onDeck(state: JSONObject) {
+        ui.post { if (connected) dashboard.onDeck(state) }
+    }
+
+    override fun onWeather(state: JSONObject) {
+        ui.post { if (connected) dashboard.onWeather(state) }
     }
 
     override fun onDenied() {

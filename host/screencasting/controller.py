@@ -13,6 +13,7 @@ from gi.repository import GLib
 
 from . import desktop, remote
 from . import protocol as P
+from .deck import DeckSync
 from .adb import AdbWatcher
 from .config import Config
 from .i18n import _
@@ -22,6 +23,7 @@ from .security import DeviceStore, Identity
 from .server import Server
 from .service import HostService
 from .session import DeviceSession, main_thread
+from .weather import Weather
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +50,8 @@ class Controller:
         self.mpris = remote.Mpris(self.remote_changed)
         self.art = remote.ArtCache(self.remote_changed)
         self.notes = NotificationCenter(self.notifications_changed)
+        self.deck = DeckSync(cfg, self._deck_changed)
+        self.weather = Weather(cfg, self._weather_changed)
         self._remote_timer = None
         self.adb = AdbWatcher(cfg.port, lambda: self.cfg.launch_on_plug, main_thread(self._on_adb))
 
@@ -64,12 +68,16 @@ class Controller:
             log.warning("MPRIS unavailable: %s", e.message)
         if self.cfg.notifications:
             self.notes.start()
+        self.deck.start()
+        self.weather.start()
         GLib.timeout_add(1000, self._remote_tick)
         self.changed()
 
     def shutdown(self):
         self.adb.stop()
         self.notes.shutdown()
+        self.deck.stop()
+        self.weather.stop()
         if self.announcer:
             self.announcer.stop()
         self.server.stop()
@@ -96,6 +104,12 @@ class Controller:
                 self.notes.start()
             else:
                 self.notes.stop()
+        elif key in ("weather", "weather_location"):
+            self.weather.refresh()
+            self.push_weather()
+        elif key == "deck":
+            self.deck.refresh()
+            self.push_deck()
 
     def forget_device(self, device_id: str):
         s = self.sessions.get(device_id)
@@ -146,12 +160,16 @@ class Controller:
         log.info("%s connected (%s)", conn.name, conn.transport_name)
         self.push_remote()
         self.push_notifications()
+        self.push_deck()
+        self.push_weather()
+        self.deck.set_active(True)
         self.changed()
 
     def _on_disconnect(self, conn):
         s = self.sessions.get(conn.device_id)
         if s and s.detach(conn):
             del self.sessions[s.id]
+        self.deck.set_active(bool(self.sessions))
         self.changed()
 
     def _on_stats(self, conn, stats):
@@ -184,8 +202,9 @@ class Controller:
         p = self.mpris.pick(s.remote_player)
         player = p.state() if p else None
         if player:
-            art = self.art.get(player.pop("art_url", ""))
-            player["art"] = art[0] if art else ""
+            # while a new cover loads its id is sent already: the device keeps the old picture
+            # until it arrives; one that can't be loaded falls back to the next candidate
+            player["art"], player["art_kind"] = self.art.pick(p.art_candidates())
         return {"players": players, "player": player, "volume": {"level": round(vol[0], 2), "muted": vol[1]}}
 
     def push_remote(self):
@@ -201,12 +220,14 @@ class Controller:
                 s.remote_last = raw
                 s.conn.send(P.T_REMOTE, st)
             art_id = (st["player"] or {}).get("art")
-            if art_id and art_id not in s.conn.sent_art:
-                for _url, (aid, image) in self.art.ready.items():
-                    if aid == art_id:
-                        s.conn.send_raw(P.art(aid, image))
-                        s.conn.sent_art.add(aid)
-                        break
+            image = self.art.image(art_id) if art_id else None
+            if image and s.conn.sent_covers.get(art_id) is None:
+                s.conn.send_raw(P.art(art_id, image))
+                # the device keeps its last 24 pictures: remember fewer, in the order they went out,
+                # so a cover it dropped is sent again
+                s.conn.sent_covers[art_id] = True
+                while len(s.conn.sent_covers) > 16:
+                    s.conn.sent_covers.popitem(last=False)
 
     # -- notifications ------------------------------------------------------------
     def notifications_changed(self):
@@ -232,6 +253,33 @@ class Controller:
     def clear_notifications(self):
         self.notes.clear()
 
+    # -- notes (Nextcloud Deck) and weather ------------------------------------------
+    def _deck_changed(self):
+        self.push_deck()
+        self.changed()
+
+    def _weather_changed(self):
+        self.push_weather()
+        self.changed()
+
+    def push_deck(self):
+        for s in self.sessions.values():
+            if not s.ready:
+                continue
+            st = self.deck.state(s.id)
+            raw = json.dumps(st, sort_keys=True)
+            if raw != s.deck_last:
+                s.deck_last = raw
+                s.conn.send(P.T_DECK, st)
+
+    def push_weather(self):
+        st = self.weather.state()
+        raw = json.dumps(st, sort_keys=True)
+        for s in self.sessions.values():
+            if s.ready and raw != s.weather_last:
+                s.weather_last = raw
+                s.conn.send(P.T_WEATHER, st)
+
     # -- device buttons -----------------------------------------------------------
     def _on_control(self, conn, msg: dict):
         s = self.sessions.get(conn.device_id)
@@ -254,5 +302,11 @@ class Controller:
             return
         elif action == "dismiss_all":
             self.notes.clear()
+            return
+        elif action and action.startswith("deck_"):
+            if action == "deck_board" and isinstance(value, dict) and value.get("board"):
+                self.cfg.deck_board = int(value["board"])
+                self.cfg.save()
+            self.deck.request(s.id, action, value)
             return
         self.remote_changed()

@@ -41,6 +41,8 @@ class Link(
         fun onRemote(state: JSONObject)
         fun onArt(id: String, image: ByteArray)
         fun onNotifications(state: JSONObject)
+        fun onDeck(state: JSONObject)
+        fun onWeather(state: JSONObject)
     }
 
     companion object {
@@ -58,6 +60,8 @@ class Link(
         const val T_STATS = 0x12
         const val T_INFO = 0x13
         const val T_CONTROL = 0x14
+        const val T_DECK = 0x16     // 0.3: notes (Nextcloud Deck)
+        const val T_WEATHER = 0x17  // 0.3: the weather
         private const val PING_EVERY_MS = 2000L
         // the host answers every ping: this much silence means the connection is gone
         private const val READ_TIMEOUT_MS = 10_000
@@ -86,7 +90,8 @@ class Link(
     fun sendStats(j: JSONObject) = post(T_STATS, j)
 
     /** Remote buttons: "playpause", "next", "prev", "seek", "seek_by", "volume", "mute", "select",
-     *  and "dismiss" / "dismiss_all" for notifications. Safe to call from the UI thread. */
+     *  "dismiss" / "dismiss_all" for notifications, and "deck_*" for notes (value: a JSONObject).
+     *  Safe to call from the UI thread. */
     fun sendControl(action: String, value: Any?) {
         val j = JSONObject().put("action", action)
         if (value != null) j.put("value", value)
@@ -168,7 +173,7 @@ class Link(
                         listener.onArt(String(body, 1, idLen), body.copyOfRange(1 + idLen, len))
                     }
                 }
-                T_HELLO, T_PAIR, T_PAIRED, T_DENIED, T_REMOTE, T_NOTIFY -> {
+                T_HELLO, T_PAIR, T_PAIRED, T_DENIED, T_REMOTE, T_NOTIFY, T_DECK, T_WEATHER -> {
                     val j = try {
                         if (len > 0) JSONObject(String(body, Charsets.UTF_8)) else JSONObject()
                     } catch (_: JSONException) {
@@ -182,6 +187,8 @@ class Link(
                         T_DENIED -> { listener.onDenied(); return }
                         T_REMOTE -> listener.onRemote(j)
                         T_NOTIFY -> listener.onNotifications(j)
+                        T_DECK -> listener.onDeck(j)
+                        T_WEATHER -> listener.onWeather(j)
                     }
                 }
                 else -> {}  // e.g. video from a computer that still runs the screen-mirroring version

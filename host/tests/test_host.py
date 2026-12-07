@@ -4,20 +4,31 @@ import os
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gi  # noqa: E402
 
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, GLib  # noqa: E402
 
-from screencasting import icons, notifications, protocol as P, remote  # noqa: E402
+from screencasting import deck, icons, notifications, protocol as P, remote, weather  # noqa: E402
 from screencasting.adb import parse_devices  # noqa: E402
 from screencasting.config import Config  # noqa: E402
 from screencasting.security import DeviceStore  # noqa: E402
+from deck_mock import DeckMock  # noqa: E402
+
+
+def _drain(ctx=None, rounds=50):
+    """Runs pending GLib idle callbacks (the art cache and Deck publish through them)."""
+    ctx = ctx or GLib.MainContext.default()
+    for _ in range(rounds):
+        if not ctx.iteration(False):
+            break
 
 
 def _decode(image: bytes) -> GdkPixbuf.Pixbuf:
@@ -181,6 +192,203 @@ class ArtTest(unittest.TestCase):
         jpeg = remote.scale_art(bytes(png))
         self.assertEqual(jpeg[:2], b"\xff\xd8")
         self.assertEqual(_decode(jpeg).get_width(), 300)  # never upscaled
+
+
+    def test_opaque_rgba_covers_become_jpeg(self):
+        # browsers write covers as RGBA PNGs that are opaque everywhere
+        pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 336, 188)
+        pb.fill(0x20C040FF)
+        _ok, png = pb.save_to_bufferv("png", [], [])
+        out = remote.scale_art(bytes(png))
+        self.assertEqual(out[:2], b"\xff\xd8")
+        self.assertEqual(_decode(out).get_width(), 336)
+
+    def test_youtube_thumbnails(self):
+        want = ["https://i.ytimg.com/vi/SdyvtiHbFDA/maxresdefault.jpg", "https://i.ytimg.com/vi/SdyvtiHbFDA/mqdefault.jpg"]
+        for url in ("https://www.youtube.com/watch?v=SdyvtiHbFDA&t=10", "https://youtu.be/SdyvtiHbFDA",
+                    "https://music.youtube.com/watch?v=SdyvtiHbFDA&list=x", "https://www.youtube.com/shorts/SdyvtiHbFDA"):
+            self.assertEqual(remote.youtube_thumbnails(url), want, url)
+        for url in ("https://example.com/watch?v=SdyvtiHbFDA", "https://www.youtube.com/watch?v=short", "", None,
+                    "https://www.youtube.com/feed/subscriptions"):
+            self.assertEqual(remote.youtube_thumbnails(url), [], url)
+
+    def test_sandboxed_players_private_tmp(self):
+        with tempfile.TemporaryDirectory() as rt, _Env(XDG_RUNTIME_DIR=rt):
+            inner = Path(rt, ".flatpak", "123-private", "tmp")
+            inner.mkdir(parents=True)
+            (inner / ".org.chromium.Chromium.abc").write_bytes(b"x")
+            self.assertEqual(remote.readable_path("/tmp/.org.chromium.Chromium.abc"),
+                             str(inner / ".org.chromium.Chromium.abc"))
+            self.assertEqual(remote.readable_path("/tmp/missing-file-xyz"), "/tmp/missing-file-xyz")
+
+    def test_cache_falls_back_and_follows_rewritten_files(self):
+        loads = []
+
+        def fake_load(url):
+            loads.append(url)
+            if "bad" in url:
+                raise OSError("nope")
+            return b"img:" + url.encode()
+        changed = []
+        old = remote.load_art
+        remote.load_art = fake_load
+        try:
+            cache = remote.ArtCache(lambda: changed.append(1))
+            cands = [("http://x/bad.jpg", "cover"), ("http://x/good.jpg", "cover"), ("icon:app", "icon")]
+            aid, kind = cache.pick(cands)
+            # the first one is loading: its id goes out already, the device keeps the old picture
+            self.assertEqual(aid, remote.ArtCache.art_id("http://x/bad.jpg"))
+            for _ in range(100):
+                _drain()
+                aid, kind = cache.pick(cands)
+                if cache.image(aid):
+                    break
+                time.sleep(0.01)
+            self.assertEqual((cache.image(aid), kind), (b"img:http://x/good.jpg", "cover"))
+            self.assertTrue(changed)
+            # a failed URL is not tried again right away
+            n = loads.count("http://x/bad.jpg")
+            cache.pick(cands)
+            self.assertEqual(loads.count("http://x/bad.jpg"), n)
+
+            # the same file written again with another picture gets another id
+            with tempfile.TemporaryDirectory() as tmp:
+                f = Path(tmp, "cover.png")
+                f.write_bytes(b"1")
+                url = f.as_uri()
+                first = cache.key(url)
+                os.utime(f, ns=(1, 2_000_000_000))
+                f.write_bytes(b"22")
+                self.assertNotEqual(first, cache.key(url))
+        finally:
+            remote.load_art = old
+
+
+class WeatherTest(unittest.TestCase):
+    def test_parse_forecast(self):
+        data = {"current": {"temperature_2m": 1.44, "apparent_temperature": -1.9, "weather_code": 2, "is_day": 0,
+                            "wind_speed_10m": 6.8, "wind_direction_10m": 360, "wind_gusts_10m": 15.8,
+                            "precipitation": 0.0, "precipitation_probability": 13},
+                "daily": {"temperature_2m_max": [4.9], "temperature_2m_min": [0.6], "precipitation_probability_max": [60]}}
+        st = weather.parse_forecast(data, "İstanbul")
+        self.assertEqual((st["place"], st["temp"], st["code"], st["day"], st["wind"], st["rain"], st["rain_today"]),
+                         ("İstanbul", 1.4, 2, False, 6.8, 13, 60))
+        self.assertEqual((st["high"], st["low"]), (4.9, 0.6))
+        self.assertTrue(st["enabled"])
+
+    def test_timezone_city(self):
+        with _Env(TZ="America/New_York"):
+            self.assertEqual(weather.timezone_city(), "New York")
+        with _Env(TZ=":Europe/Istanbul"):
+            self.assertEqual(weather.timezone_city(), "Istanbul")
+
+    def test_disabled(self):
+        cfg = Config()
+        cfg.weather = False
+        w = weather.Weather.__new__(weather.Weather)
+        w.cfg, w.current = cfg, {"enabled": True, "temp": 3}
+        self.assertEqual(w.state(), {"enabled": False})
+
+
+class DeckTest(unittest.TestCase):
+    def setUp(self):
+        self.mock = DeckMock().start()
+        self.acc = deck.Account(self.mock.url, "test", "secret")
+
+    def tearDown(self):
+        self.mock.stop()
+
+    def _sync(self, board=0):
+        cfg = Config()
+        cfg.deck_board = board
+        d = deck.DeckSync(cfg, lambda: None)
+        api = deck.DeckApi(self.acc)
+        d._sync(api, True)
+        return d, api
+
+    def test_normalize_server(self):
+        self.assertEqual(deck.normalize_server(" cloud.example.com/ "), "https://cloud.example.com")
+        self.assertEqual(deck.normalize_server("http://192.168.0.60:8081/index.php"), "http://192.168.0.60:8081")
+        self.assertEqual(deck.normalize_server(""), "")
+
+    def test_board_stacks_and_cards(self):
+        d, _api = self._sync()
+        self.assertEqual([b["title"] for b in d._boards], ["Kişisel", "İş"])  # the archived board is left out
+        self.assertEqual(d._board_id, 1)
+        todo = d._stacks[0]
+        self.assertEqual(todo["title"], "Yapılacaklar")
+        self.assertEqual([c["title"] for c in todo["cards"]], ["Market alışverişi", "Faturayı öde", "Kitap: Dune bitir"])
+        bill = todo["cards"][1]
+        self.assertEqual(bill["due"], 1796115600000)  # 2026-12-01T09:00Z
+        self.assertEqual(bill["labels"], [{"t": "Acil", "c": "FF5470"}])
+        self.assertEqual(d._stacks[2]["cards"], [])
+        d2, _ = self._sync(board=2)
+        self.assertEqual(d2._stacks[0]["cards"][0]["title"], "Toplantı notları")
+
+    def test_etag_makes_polls_cheap(self):
+        d, api = self._sync()
+        self.mock.requests.clear()
+        before = d._stacks
+        d._sync(api, False)
+        self.assertIs(d._stacks, before)  # 304: nothing parsed again
+        self.assertIn(("GET", deck.API + "/boards/1/stacks", None), self.mock.requests)
+
+    def test_add_edit_move_done_delete(self):
+        d, api = self._sync()
+        d._do(api, "deck_add", {"stack": 10, "title": "  Yeni not  ", "desc": "ayrıntı"})
+        d._sync(api, True)
+        first = d._stacks[0]["cards"][0]
+        self.assertEqual((first["title"], first["desc"]), ("Yeni not", "ayrıntı"))  # new notes go on top
+        cid = first["id"]
+        d._do(api, "deck_edit", {"card": cid, "stack": 10, "title": "Değişti", "desc": "yeni"})
+        d._sync(api, True)
+        self.assertEqual(d._stacks[0]["cards"][0]["title"], "Değişti")
+        put = [b for m, p, b in self.mock.requests if m == "PUT" and p.endswith(f"/cards/{cid}")][-1]
+        self.assertEqual((put["owner"], put["type"]), ("test", "plain"))  # Deck requires both
+        d._do(api, "deck_edit", {"card": cid, "stack": 11, "title": "Değişti", "desc": "yeni"})
+        d._sync(api, True)
+        self.assertEqual(d._stacks[1]["cards"][0]["id"], cid)  # moved to the top of "Yapılıyor"
+        self.assertNotIn(cid, [c["id"] for c in d._stacks[0]["cards"]])
+        d._do(api, "deck_done", {"card": cid})
+        d._sync(api, True)
+        self.assertNotIn(cid, [c["id"] for c in d._stacks[1]["cards"]])  # archived
+        d._do(api, "deck_delete", {"card": 102})
+        d._sync(api, True)
+        self.assertNotIn(102, [c["id"] for c in d._stacks[0]["cards"]])
+        with self.assertRaises(deck.DeckError):
+            d._do(api, "deck_done", {"card": 999999})
+
+    def test_bad_login_and_unreachable(self):
+        api = deck.DeckApi(deck.Account(self.mock.url, "test", "wrong"))
+        with self.assertRaises(deck.DeckError) as e:
+            api.boards()
+        self.assertEqual(e.exception.status, 401)
+        with self.assertRaises(deck.DeckError):
+            deck.DeckApi(deck.Account("http://127.0.0.1:9", "a", "b")).boards()
+
+    def test_login_flow(self):
+        page, endpoint, token = deck.login_start(self.mock.url)
+        self.assertTrue(page.startswith(self.mock.url))
+        self.assertIsNone(deck.login_poll(endpoint, token))  # not granted yet
+        got = deck.login_poll(endpoint, token)
+        self.assertEqual((got["loginName"], got["appPassword"]), ("test", "secret"))
+
+    def test_account_file_is_private(self):
+        with tempfile.TemporaryDirectory() as tmp, _Env(XDG_CONFIG_HOME=tmp):
+            self.acc.save()
+            self.assertEqual(os.stat(deck.Account.path()).st_mode & 0o777, 0o600)
+            self.assertEqual(deck.Account.load(), self.acc)
+            deck.Account.delete()
+            self.assertIsNone(deck.Account.load())
+
+    def test_states_for_devices(self):
+        cfg = Config()
+        d = deck.DeckSync(cfg, lambda: None)
+        d.acks["dev"] = 7
+        self.assertEqual(d.state("dev")["ack"], 7)
+        self.assertEqual(d.state("other")["ack"], 0)
+        cfg.deck = False
+        self.assertEqual(d.state("dev"), {"enabled": False})
 
 
 class IconTest(unittest.TestCase):

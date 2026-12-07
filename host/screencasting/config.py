@@ -27,6 +27,13 @@ class Config:
     # Accept paired devices over Wi-Fi (TLS) and announce this computer with mDNS.
     wifi_enabled: bool = True
     wifi_port: int = WIFI_PORT
+    # Live weather next to the date; the place ("" = the city of this computer's time zone).
+    weather: bool = True
+    weather_location: str = ""
+    # Nextcloud Deck notes on the devices (the account is in nextcloud.json); the board shown
+    # (0 = the first one).
+    deck: bool = True
+    deck_board: int = 0
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":

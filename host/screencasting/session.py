@@ -20,6 +20,8 @@ class DeviceSession:
         self.remote_player = None     # player picked on the device ("mpris:<name>")
         self.remote_last = None       # last now-playing state sent
         self.notes_last = None        # last notification list sent
+        self.deck_last = None         # last notes (Deck) state sent
+        self.weather_last = None      # last weather sent
         self.battery: dict = {}       # {"battery": percent, "charging": bool} as the device reports it
 
     def attach(self, conn):
@@ -29,6 +31,8 @@ class DeviceSession:
         self.name = conn.name
         self.remote_last = None
         self.notes_last = None
+        self.deck_last = None
+        self.weather_last = None
         self.ctl.store.get(self.id)["info"] = dict(conn.info, token=None, nonce=None)
 
     def detach(self, conn) -> bool:

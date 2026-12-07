@@ -5,6 +5,7 @@ not be read and written from different threads). Other threads talk to a
 connection through its thread-safe methods.
 """
 import asyncio
+import collections
 import json
 import logging
 import socket
@@ -32,7 +33,8 @@ class Conn:
         self.info: dict = {}
         self.alive = True
         self.ready = False      # HELLO sent: remote state and notifications may flow
-        self.sent_art: set[str] = set()
+        self.sent_art: set[str] = set()   # notification icons the device has
+        self.sent_covers: collections.OrderedDict[str, bool] = collections.OrderedDict()
 
     @property
     def device_id(self) -> str:
