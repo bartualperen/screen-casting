@@ -6,8 +6,8 @@ Nextcloud Deck, the live weather, the device's own battery, and a big neon clock
 follow the cover art of whatever is playing.
 
 <p align="center">
-  <img src="docs/dashboard-tablet.jpg" width="49%" alt="The dashboard on a tablet, in the colours of a green cover">
-  <img src="docs/dashboard-phone.jpg" width="49%" alt="The dashboard on a phone, in the colours of a violet cover">
+  <img src="docs/dashboard-tablet.jpg" width="49%" alt="The dashboard on a tablet: clock with the weather, Deck notes beside it, now playing in the colours of a green cover">
+  <img src="docs/dashboard-phone.jpg" width="49%" alt="The dashboard on a phone: clock with the weather, Deck notes beside it, now playing in the colours of a violet cover">
 </p>
 
 ```
